@@ -1,0 +1,10 @@
+# Normalise line endings so a Windows checkout and a Linux container
+# produce byte-identical files. Without this, every file churns on
+# first commit and diffs become unreadable.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff binary
+*.woff2 binary

@@ -1,0 +1,73 @@
+[project]
+name = "ad-journal"
+version = "0.0.0"
+description = "Self-hosted trading journal with server-enforced pre-trade intent sealing."
+requires-python = ">=3.12"
+# Pinned exactly, like the container images.
+#
+# The images are digest-locked and these were unbounded, which meant the
+# reproducible half of the build was the half that changes least. A
+# `docker compose build` six months from now resolved whatever was
+# newest, and "it worked when I deployed it" then depended on the day.
+#
+# Enforced by tests/test_repo_hygiene.py::test_every_dependency_is_pinned.
+# Raising one is a deliberate edit with a diff, which is the point.
+dependencies = [
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.4",
+    "sqlalchemy==2.0.52",
+    "alembic==1.19.2",
+    "pydantic==2.13.5",
+    "pydantic-settings==2.15.0",
+    "argon2-cffi==25.1.0",
+    "httpx==0.28.1",
+    "defusedxml==0.7.1",
+    "aiosqlite==0.22.1",
+    # Python ships no tz database on Windows, and slim container images
+    # are not guaranteed to carry one either. DISPLAY_TIMEZONE cannot be
+    # validated or applied without it.
+    "tzdata==2026.3",
+    "asyncpg==0.31.0",
+]
+
+[project.optional-dependencies]
+# `dev` includes `postgres` on purpose. The database-only checks -- the
+# trigger, the native vocabularies, the seal race under multi-version
+# concurrency -- cannot run on SQLite, and a verification that only runs
+# when someone remembers to install an extra tool is a verification that
+# stops running.
+dev = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "respx==0.23.1",
+    "ad-journal[postgres]",
+]
+
+# Ships a real PostgreSQL server as a wheel, so the Postgres suite needs
+# no container runtime. Where a server already exists, point
+# AD_JOURNAL_TEST_POSTGRES_URL at it instead and skip this.
+postgres = [
+    # No wheel for linux/aarch64. The runtime supports that platform --
+    # the lock carries arm64 wheels for the container -- but the test
+    # server does not, so point AD_JOURNAL_TEST_POSTGRES_URL at a real
+    # server there. The suite fails rather than skipping without one,
+    # deliberately: half-coverage is what let a leak survive five
+    # rounds.
+    "pgserver==0.1.4; sys_platform != 'linux' or platform_machine == 'x86_64'",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "backend"]
+addopts = "-q --strict-markers"
+markers = [
+    "postgres: runs against a real PostgreSQL server; skips loudly when none is available",
+]
+asyncio_mode = "auto"

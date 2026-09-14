@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. The first leg of the two-step Flex exchange: a
+  successful SendRequest, answering with a reference code.
+  The reference code is invented.
+-->
+<FlexStatementResponse timestamp="04 March, 2031 05:00 PM EST">
+  <Status>Success</Status>
+  <ReferenceCode>ZZ-REF-0000000001</ReferenceCode>
+  <Url>https://example.invalid/AccountManagement/FlexWebService/GetStatement</Url>
+</FlexStatementResponse>

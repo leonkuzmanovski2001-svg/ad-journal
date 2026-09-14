@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. The non-retryable failure: the token was rejected.
+  Recorded as a status code and a slug; the message below is never
+  persisted and never returned to a client.
+-->
+<FlexStatementResponse timestamp="04 March, 2031 05:00 PM EST">
+  <Status>Fail</Status>
+  <ErrorCode>1003</ErrorCode>
+  <ErrorMessage>Statement is not available.</ErrorMessage>
+</FlexStatementResponse>

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. See fixtures/README.md for the rules every file here
+  follows. Invented identifiers, reserved symbols, round prices, a
+  synthetic 2031 date window.
+
+  Contents: a position opened and left to expire worthless, reported by
+  the broker as its own OptionEAE event rather than inferred from a
+  position closing with no closing fill.
+-->
+<FlexQueryResponse queryName="ad-journal-fixture" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="ZZ-TEST-ACCOUNT-1"
+                   fromDate="20310310"
+                   toDate="20310314"
+                   period="LastWeek"
+                   whenGenerated="20310314;170000">
+      <Trades>
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZCHLI  310314C00200000"
+               underlyingSymbol="ZZCHLI"
+               conid="ZZ-CONID-00000003"
+               strike="200"
+               expiry="20310314"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000010"
+               orderID="ZZ-ORD-000000010"
+               execID="EXEC-ZZ-0000000010"
+               dateTime="20310310;100000"
+               quantity="2"
+               tradePrice="1.50"
+               proceeds="-300.00"
+               ibCommission="-1.00"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="" />
+      </Trades>
+      <OptionEAE>
+        <OptionEAE accountId="ZZ-TEST-ACCOUNT-1"
+                   currency="USD"
+                   assetCategory="OPT"
+                   symbol="ZZCHLI  310314C00200000"
+                   underlyingSymbol="ZZCHLI"
+                   conid="ZZ-CONID-00000003"
+                   strike="200"
+                   expiry="20310314"
+                   putCall="C"
+                   multiplier="100"
+                   date="20310314"
+                   transactionType="Expiration"
+                   quantity="-2"
+                   tradePrice="0.00"
+                   markPrice="0.00"
+                   proceeds="0.00"
+                   commisionsAndTax="0.00"
+                   tradeID="ZZ-TRD-000000011"
+                   description="Option expiration" />
+      </OptionEAE>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>

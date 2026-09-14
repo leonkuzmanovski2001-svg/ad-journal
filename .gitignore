@@ -1,0 +1,143 @@
+# ══════════════════════════════════════════════════════════════════════
+#  This file is not documentation. It is enforced by tests/test_repo_
+#  hygiene.py, which runs `git check-ignore` against a list of paths
+#  that must be ignored and a list that must not be. Change a rule
+#  here and the test tells you what you broke.
+# ══════════════════════════════════════════════════════════════════════
+
+# ── Secrets and local configuration ───────────────────────────────────
+# `.env` and `.env.*` are separate patterns: `.env.*` does not match
+# `.env`. The negation re-admits the one file that carries no values.
+.env
+.env.*
+!.env.example
+
+# ── Keys and certificates ─────────────────────────────────────────────
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.ppk
+
+# ── Data ──────────────────────────────────────────────────────────────
+# Nothing that has ever held a real execution goes into git.
+#
+# The whole runtime data directory, not just the database file inside
+# it. A SQLite database is one file with a recognisable suffix, but a
+# Postgres cluster is two thousand files with no suffix at all, and a
+# rule written around extensions does not see them.
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sql
+*.dump
+*.bak
+*.log
+
+# ── Anything shaped like an export ────────────────────────────────────
+# This repository has no legitimate use for a spreadsheet or a data
+# dump anywhere in the tree. If that ever changes, add a deliberate
+# negation for the one file — do not loosen these.
+# XML and HAR are the shapes a raw broker statement and a captured
+# browser session arrive in. JSON covers an exported query. Admitted
+# files are re-included by name below, so letting one in is a visible
+# line in a diff rather than a pattern nobody re-reads.
+*.xml
+*.har
+*.json
+!frontend/package.json
+!frontend/package-lock.json
+
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.xlsm
+*.ods
+*.parquet
+
+# ── Broker fixtures ───────────────────────────────────────────────────
+# Deny the directory wholesale, then re-admit the single doc file.
+# Deliberately NOT `fixtures/*.xml`: that pattern lets a CSV, a
+# spreadsheet, or a raw statement dump sit in the directory unignored.
+# Hand-authored fixtures that are safe to publish are added with an
+# explicit negation, one file at a time, as a visible decision.
+fixtures/*
+!fixtures/README.md
+
+# Hand-authored fixtures, admitted one file at a time. Each line here is
+# a deliberate decision that this specific file contains nothing real and
+# is safe to publish. A pattern would let the next file in without one.
+!fixtures/flex_send_request_success.xml
+!fixtures/flex_statement_not_ready.xml
+!fixtures/flex_auth_rejected.xml
+!fixtures/flex_trades_basic.xml
+!fixtures/flex_trades_expiration.xml
+!fixtures/flex_trades_amended.xml
+
+# ── Contamination fingerprints ────────────────────────────────────────
+# The guard is committed; the fingerprints are not. They are keyed
+# digests of the author's real strategies and symbols, and the whole
+# point of the guard is that none of that material lives here.
+tools/contamination/fingerprints.json
+
+# ── Python ────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+dist/
+build/
+
+# ── Node and the built frontend ───────────────────────────────────────
+# The frontend build output is produced by the Docker build and served
+# by the API from a single origin. It is never committed.
+node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ── Local agent and editor tooling ────────────────────────────────────
+# Launch configuration names an interpreter by absolute path, which is
+# both machine-specific and a local path. Neither belongs in the repo.
+.claude/
+
+# ── More shapes a statement or an export arrives in ───────────────────
+# A broker statement is a PDF as often as it is XML, and an accounting
+# export is OFX or QFX. `.npmrc` is here because it is where an npm
+# auth token lives.
+*.pdf
+*.ofx
+*.qfx
+*.qif
+*.npmrc
+.npmrc
+
+# ── Editors and OS litter ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+desktop.ini
+Thumbs.db
+.DS_Store
+$RECYCLE.BIN/

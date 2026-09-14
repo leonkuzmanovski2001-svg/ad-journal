@@ -1,0 +1,235 @@
+# Every push and every pull request, on a machine that is not the one
+# the code was written on.
+#
+# Three audits found things that only a clean checkout would show: a
+# test that needed a file the author happened to have, an undocumented
+# environment variable that gated a check nobody else could run, a
+# development command that failed on a fresh clone because git stores no
+# empty directory. None of those can be found by running the suite where
+# it was written.
+#
+# Nothing here publishes anything. There is no deploy job, no registry
+# login and no secret: this repository has no remote, and a workflow
+# that could push is a workflow that could push by accident.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: suite on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both, because the containment tests split on it: a POSIX
+        # symlink runs on one and a directory junction on the other, and
+        # each skips loudly on the wrong platform. Running one of them
+        # means half of that check never executes anywhere.
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # Before the suite, not after. The content-security-policy checks
+      # examine the built page when one exists, and running them first
+      # meant the artefact that actually ships was never checked on any
+      # machine but the author's.
+      - name: The frontend builds
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      # A skip is not a pass, and the suite enforces that itself now --
+      # `tests/conftest.py` names the skips it allows and fails the run
+      # on any other, or on more than two tests skipping at all. It
+      # used to be a second full run here that counted lines matching
+      # `^SKIPPED`; pytest groups skipped tests by reason, so thirty
+      # tests sharing one reason printed as one line and came in under
+      # a ceiling of two. Counting reasons and calling them tests is
+      # how a whole dialect could have gone missing silently.
+      #
+      # Enforced by tests/test_skip_ceiling.py, which constructs that
+      # exact five-tests-one-reason case and shows the old count
+      # passing it.
+      # Without this the suite exits non-zero on a clean checkout with
+      # nothing failing: the contamination tests skip for want of a
+      # fingerprint file, and `tests/conftest.py` fails a run with more
+      # than two skips because a skip is not a pass. The audit job was
+      # given this step and the suite job was not, so the figure in the
+      # README was reproducible only on a machine that already had the
+      # file. The recipe is one script, called from every job that needs
+      # it.
+      #
+      # Enforced by tests/test_contamination_scanner.py::test_every_job_that_runs_the_suite_builds_fingerprints.
+      - name: Generate the contamination fingerprints
+        run: python tools/contamination/ci_fixture.py
+
+      - name: Suite
+        run: pytest
+
+  audit:
+    name: pre-publication audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The audit reads commit metadata and the history of every
+          # path ever added. A shallow clone would make both checks pass
+          # over almost nothing.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # Without this the suite exits non-zero on a clean checkout with
+      # nothing failing: the contamination tests skip for want of a
+      # fingerprint file, and `tests/conftest.py` fails a run with more
+      # than two skips because a skip is not a pass. The audit job was
+      # given this step and the suite job was not, so the figure in the
+      # README was reproducible only on a machine that already had the
+      # file. The recipe is one script, called from every job that needs
+      # it.
+      #
+      # Enforced by tests/test_contamination_scanner.py::test_every_job_that_runs_the_suite_builds_fingerprints.
+      - name: Generate the contamination fingerprints
+        run: python tools/contamination/ci_fixture.py
+
+      - name: Audit
+        run: python tools/audit.py
+
+      - name: The lock file is the one the tool would write
+        # A lock edited by hand, or left behind after a dependency was
+        # bumped in pyproject, is a lock that describes a build nobody
+        # runs.
+        run: |
+          cp requirements.lock requirements.lock.committed
+          python tools/lock.py
+          diff requirements.lock requirements.lock.committed
+
+  hash-pinned-install:
+    name: the lock installs with hashes
+    runs-on: ubuntu-latest
+    # The path the container build takes, which no other job exercised:
+    # every other one installs the project in editable mode and never
+    # touches the lock. A lock that cannot be installed is found inside
+    # a Docker build otherwise, which is the least convenient place.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the lock, with hashes, into a clean environment
+        run: |
+          python -m venv /tmp/locked
+          /tmp/locked/bin/pip install --no-cache-dir --require-hashes -r requirements.lock
+          /tmp/locked/bin/pip install --no-cache-dir --no-deps --no-build-isolation .
+
+      # This used to call `create_app` and print that the application
+      # had started. `create_app` builds the FastAPI object; the
+      # lifespan is what starts it, and that is where the engine is
+      # built, the redaction guard runs and the broker client is
+      # constructed. None of it executed, so the job could have passed
+      # with a runtime dependency missing entirely -- which is the one
+      # thing a locked-environment job exists to catch.
+      #
+      # The lifespan is entered directly, through the same context
+      # manager Starlette enters, so it needs no test client and no
+      # development dependency.
+      - name: The application starts from that environment
+        run: |
+          /tmp/locked/bin/python - <<'PY'
+          import asyncio
+          import os
+          import tempfile
+
+          scratch = tempfile.mkdtemp()
+          os.environ.update(
+              ALLOW_INSECURE_LOCAL="1",
+              APP_ENV="production",
+              STATIC_ROOT="./does-not-exist",
+              DATABASE_URL="sqlite+aiosqlite:///" + scratch + "/start.db",
+          )
+          import sys
+          sys.path.insert(0, "backend")
+          from ad_journal.config import get_settings
+          from ad_journal.main import create_app
+
+          app = create_app(get_settings())
+
+          async def start() -> None:
+              async with app.router.lifespan_context(app):
+                  assert app.state.engine is not None
+                  assert app.state.sessionmaker is not None
+                  assert app.state.flex_client is not None
+
+          asyncio.run(start())
+          print("the application started from the locked environment")
+          PY
+
+      - name: uvloop is present, which is why the lock names it explicitly
+        run: /tmp/locked/bin/python -c "import uvloop; print(uvloop.__version__)"
+
+  mutation:
+    name: mutation run
+    runs-on: ubuntu-latest
+    # Slower than the suite by an order of magnitude, so it does not
+    # stand between a push and the answer to "did the tests pass".
+    needs: suite
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # Without this the suite exits non-zero on a clean checkout with
+      # nothing failing: the contamination tests skip for want of a
+      # fingerprint file, and `tests/conftest.py` fails a run with more
+      # than two skips because a skip is not a pass. The audit job was
+      # given this step and the suite job was not, so the figure in the
+      # README was reproducible only on a machine that already had the
+      # file. The recipe is one script, called from every job that needs
+      # it.
+      #
+      # Enforced by tests/test_contamination_scanner.py::test_every_job_that_runs_the_suite_builds_fingerprints.
+      - name: Generate the contamination fingerprints
+        run: python tools/contamination/ci_fixture.py
+
+      - name: Remove one defence at a time
+        # Refuses to start unless the suite passes unmutated, and exits
+        # non-zero if anything survives.
+        run: python tools/mutate.py

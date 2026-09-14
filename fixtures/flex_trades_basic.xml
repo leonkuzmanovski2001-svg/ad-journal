@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. Nothing here came from a broker statement.
+
+  Symbols are from the reserved ZZ set, which no exchange assigns.
+  The account reference is deliberately the wrong shape for a real one.
+  Trade, order and execution identifiers are invented and obviously so.
+  Prices are round. Dates sit in a fixed synthetic window in 2031.
+
+  Contents: one option position opened in two partial fills and closed
+  in one, plus a separate single-fill position that is still open.
+-->
+<FlexQueryResponse queryName="ad-journal-fixture" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="ZZ-TEST-ACCOUNT-1"
+                   fromDate="20310303"
+                   toDate="20310304"
+                   period="LastWeek"
+                   whenGenerated="20310304;170000">
+      <Trades>
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZALFA  310307C00100000"
+               underlyingSymbol="ZZALFA"
+               conid="ZZ-CONID-00000001"
+               strike="100"
+               expiry="20310307"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000001"
+               orderID="ZZ-ORD-000000001"
+               execID="EXEC-ZZ-0000000001"
+               dateTime="20310304;143000"
+               quantity="3"
+               tradePrice="2.00"
+               proceeds="-600.00"
+               ibCommission="-1.50"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="" />
+
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZALFA  310307C00100000"
+               underlyingSymbol="ZZALFA"
+               conid="ZZ-CONID-00000001"
+               strike="100"
+               expiry="20310307"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000002"
+               orderID="ZZ-ORD-000000001"
+               execID="EXEC-ZZ-0000000002"
+               dateTime="20310304;143045"
+               quantity="2"
+               tradePrice="2.50"
+               proceeds="-500.00"
+               ibCommission="-1.00"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="" />
+
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZALFA  310307C00100000"
+               underlyingSymbol="ZZALFA"
+               conid="ZZ-CONID-00000001"
+               strike="100"
+               expiry="20310307"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000003"
+               orderID="ZZ-ORD-000000002"
+               execID="EXEC-ZZ-0000000003"
+               dateTime="20310304;152000"
+               quantity="5"
+               tradePrice="4.00"
+               proceeds="2000.00"
+               ibCommission="-2.50"
+               buySell="SELL"
+               openCloseIndicator="C"
+               notes="" />
+
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZBRVO  310314P00050000"
+               underlyingSymbol="ZZBRVO"
+               conid="ZZ-CONID-00000002"
+               strike="50"
+               expiry="20310314"
+               putCall="P"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000004"
+               orderID="ZZ-ORD-000000003"
+               execID="EXEC-ZZ-0000000004"
+               dateTime="20310304;153000"
+               quantity="1"
+               tradePrice="1.00"
+               proceeds="-100.00"
+               ibCommission="-1.00"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="" />
+      </Trades>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>

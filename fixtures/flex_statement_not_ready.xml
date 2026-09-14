@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. The retryable failure: the statement is still being
+  generated. The client backs off and tries again, bounded by
+  FLEX_BACKOFF_MAX_SECONDS.
+-->
+<FlexStatementResponse timestamp="04 March, 2031 05:00 PM EST">
+  <Status>Warn</Status>
+  <ErrorCode>1019</ErrorCode>
+  <ErrorMessage>Statement generation in progress. Please try again shortly.</ErrorMessage>
+</FlexStatementResponse>

@@ -1,0 +1,20 @@
+# Container base images, pinned by digest.
+#
+# A tag is a mutable pointer. A digest is the image. Every image
+# reference in this repository must carry an `@sha256:` digest, and
+# tests/test_repo_hygiene.py fails the build if one does not.
+#
+# Format: <repository>:<tag> <digest>
+# Resolved against registry-1.docker.io.
+#
+# To refresh a digest, ask the registry for the one behind the tag:
+#
+#   docker buildx imagetools inspect <repository>:<tag>
+#
+# then put the reported digest here and in the reference that uses it.
+# tests/test_repo_hygiene.py checks that every reference carries a
+# digest and that every digest appears in this file.
+
+postgres:16.10-alpine        sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+python:3.12-slim-bookworm    sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
+node:22-alpine               sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32

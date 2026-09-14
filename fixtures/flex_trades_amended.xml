@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-authored. Invented identifiers, reserved symbols, round prices.
+
+  Contents: the same opening fill as flex_trades_basic.xml, cancelled by
+  the broker and replaced with a corrected one at a different price.
+  Used to check that a correction rebuilds the trade and never unseals
+  an intent.
+-->
+<FlexQueryResponse queryName="ad-journal-fixture" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="ZZ-TEST-ACCOUNT-1"
+                   fromDate="20310303"
+                   toDate="20310304"
+                   period="LastWeek"
+                   whenGenerated="20310305;090000">
+      <Trades>
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZALFA  310307C00100000"
+               underlyingSymbol="ZZALFA"
+               conid="ZZ-CONID-00000001"
+               strike="100"
+               expiry="20310307"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000001"
+               orderID="ZZ-ORD-000000001"
+               execID="EXEC-ZZ-0000000001"
+               dateTime="20310304;143000"
+               quantity="3"
+               tradePrice="2.00"
+               proceeds="-600.00"
+               ibCommission="-1.50"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="Ca" />
+
+        <Trade accountId="ZZ-TEST-ACCOUNT-1"
+               currency="USD"
+               assetCategory="OPT"
+               symbol="ZZALFA  310307C00100000"
+               underlyingSymbol="ZZALFA"
+               conid="ZZ-CONID-00000001"
+               strike="100"
+               expiry="20310307"
+               putCall="C"
+               multiplier="100"
+               tradeID="ZZ-TRD-000000005"
+               orderID="ZZ-ORD-000000001"
+               execID="EXEC-ZZ-0000000005"
+               dateTime="20310304;143000"
+               quantity="3"
+               tradePrice="2.20"
+               proceeds="-660.00"
+               ibCommission="-1.50"
+               buySell="BUY"
+               openCloseIndicator="O"
+               notes="Co" />
+      </Trades>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
