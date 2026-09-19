@@ -489,7 +489,7 @@ EXPECTED_TOP_LEVEL = {
     "backend", "frontend", "tests", "tools", "fixtures", "docker",
     "pyproject.toml", "alembic.ini", "docker-compose.yml", "Dockerfile",
     "README.md", ".gitignore", ".gitattributes", ".env.example", "LICENSE",
-    "requirements.lock", ".github",
+    "requirements.lock", "requirements.constraints.txt", ".github",
 }
 
 

@@ -1850,6 +1850,62 @@ MUTANTS: list[Mutant] = [
         "an engine built through a renamed import is invisible to the sweep",
         ("tests/test_every_engine_is_covered.py",),
     ),
+
+    # ══════════════════════════════════════════════════════════════════
+    #  Round ten: the person's path, not only the machine's
+    # ══════════════════════════════════════════════════════════════════
+    M(
+        "readme-drops-the-fixture-step",
+        "README.md",
+        "python tools/contamination/ci_fixture.py",
+        "# python tools/contamination/ci_fixture.py",
+        "the documented setup omits the step without which the suite exits non-zero",
+        ("tests/test_documented_setup.py",),
+    ),
+    M(
+        "readme-install-unconstrained",
+        "README.md",
+        'pip install -e ".[dev]" -c requirements.constraints.txt',
+        'pip install -e ".[dev]"',
+        "the documented install stops pinning to the lock and decays with time",
+        ("tests/test_dependency_lock.py",),
+    ),
+    M(
+        "extractor-reads-the-whole-page",
+        "tools/stranger.py",
+        '    body = re.split(r"^## ", body, maxsplit=1, flags=re.M)[0]',
+        '    body = body',
+        "commands from any later section count as documented setup",
+        ("tests/test_documented_setup.py",),
+    ),
+    M(
+        "extractor-counts-comments",
+        "tools/stranger.py",
+        '            if line and not line.startswith("#"):',
+        '            if line:',
+        "a commented-out command counts as a documented step",
+        ("tests/test_documented_setup.py",),
+    ),
+    M(
+        "constraints-carry-hashes",
+        "tools/lock.py",
+        '    constraints += [f"{name}=={entries[name][0]}" for name in sorted(entries)]',
+        '    constraints += [f"{name}=={entries[name][0]} --hash=sha256:0" for name in sorted(entries)]',
+        "the constraints file gains hash lines and every editable install fails",
+        ("tests/test_dependency_lock.py",),
+    ),
+    # No mutant aims at the fixture writing its phrases whole.
+    #
+    # It cannot be written: the replacement text would be the
+    # fingerprinted phrase itself, living permanently in this file,
+    # which contaminates the tree by the guard's own definition whether
+    # or not the mutant is applied. Attempted, and it failed the
+    # contamination check in the unmutated tree.
+    #
+    # The control is inside
+    # tests/test_contamination_scanner.py::test_the_fixture_does_not_contaminate_the_tree
+    # instead, where the phrase is assembled at run time and never
+    # written to a tracked file.
 ]
 
 

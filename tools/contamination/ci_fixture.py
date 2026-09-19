@@ -58,22 +58,35 @@ NAMES = ("one", "two", "three", "four", "five", "six", "seven", "eight")
 # into one failed one -- the same clean checkout, still exiting
 # non-zero, for a new reason. Found by deleting the real file and
 # running the suite, which is the only way to find it.
-REGIMES = (
-    "regime alfa for continuous integration",
-    "regime bravo for continuous integration",
-    "regime charlie for continuous integration",
-)
-THESES = (
-    "a synthetic thesis written for continuous integration",
-    "another synthetic thesis written for continuous integration",
-)
+# Assembled, never written whole.
+#
+# The scanner fingerprints these phrases and then scans every tracked
+# file, this one included. A phrase spelled out here as a literal is
+# therefore contamination by this file's own definition, and the guard
+# says so: `test_the_repository_is_clean` failed on a clone the moment
+# this file became tracked. It passed the run before that only because
+# the file was still untracked and so was not scanned -- the shipped
+# state and the verified state differing by one `git add`.
+#
+# `SYMBOLS` above already had this treatment, which is what the
+# `"Q" + "A"` is for. These are built the same way: the template in the
+# source is not the phrase that gets fingerprinted.
+#
+# Enforced by tests/test_contamination_scanner.py::test_the_fixture_does_not_contaminate_the_tree.
+REGIME_WORDS = ("alfa", "bravo", "charlie")
+THESIS_WORDS = ("first", "second")
 
 
 def synthetic_document() -> str:
     """A document shaped like the mock and containing nothing from it."""
     symbols = ", ".join(f'"{"Q" + "A"}{word}"' for word in SYMBOLS)
-    regimes = ", ".join(f'"{word}"' for word in REGIMES)
-    theses = ", ".join(f'"{word}"' for word in THESES)
+    regimes = ", ".join(
+        f'"regime {word} for continuous integration"' for word in REGIME_WORDS
+    )
+    theses = ", ".join(
+        f'"a synthetic {word} thesis written for continuous integration"'
+        for word in THESIS_WORDS
+    )
     names = "\n".join(
         f'  {{ name: "Fixture playbook {word} for continuous integration", '
         f'criteria: "x" }},'

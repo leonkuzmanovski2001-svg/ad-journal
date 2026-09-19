@@ -199,6 +199,13 @@ COMMENT_SAFE = {
         "`postgres` would keep a stale note alive rather than hide a "
         "configuration change"
     ),
+    "test_documented_setup.py": (
+        "parses ci.yml with yaml.safe_load and pyproject.toml with "
+        "tomllib, so comments are gone before it looks; what it reads "
+        "out of the README is fenced command blocks, and it drops the "
+        "comment lines inside them -- proved by its own control, which "
+        "feeds it a commented-out command"
+    ),
     "test_claims.py": "reads prose deliberately -- comments are the subject",
     "test_dialect_coverage.py": (
         "names the Dockerfile and the compose file inside a written "

@@ -448,6 +448,68 @@ def test_the_ci_fixture_covers_every_group_the_guard_requires(tmp_path) -> None:
     assert REQUIRED_PATTERN in {pattern["name"] for pattern in data["patterns"]}
 
 
+def test_the_fixture_does_not_contaminate_the_tree() -> None:
+    """The fixture's own source must not match the fingerprints it makes.
+
+    The scanner fingerprints the synthetic phrases and then scans every
+    tracked file -- including the script that wrote them. A phrase
+    spelled out as a literal there is contamination by the guard's own
+    definition, and the guard reports it: a clone failed
+    `test_the_repository_is_clean` the moment `ci_fixture.py` became
+    tracked. The run that had verified a clean checkout passed only
+    because the file was untracked at the time and therefore not
+    scanned, which is the shipped state and the verified state
+    differing by one `git add`.
+
+    Run against the real tracked tree rather than a constructed one,
+    because which files are scanned is the thing that went wrong.
+    """
+    import json
+    import shutil
+    import sys
+
+    sys.path.insert(0, str(REPO / "tools" / "contamination"))
+    import scan  # noqa: PLC0415
+
+    scratch = REPO / ".fixture-contamination-check"
+    scratch.mkdir(exist_ok=True)
+    output = scratch / "fingerprints.json"
+    try:
+        _fixture_module().build(output=output, directory=scratch)
+        data = json.loads(output.read_text(encoding="utf-8"))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    matches = scan.scan_repository(data)
+    # Reported by file and group, never by content.
+    report = chr(10).join(f"  {m.path}:{m.line} [{m.group}]" for m in matches)
+    assert not matches, (
+        f"the CI fixture's fingerprints match this repository, so every "
+        f"job that builds it reports the tree as contaminated:{chr(10)}{report}"
+    )
+
+    # The control, and why it is here rather than in the mutation tool.
+    #
+    # A mutant for this would have to carry the fingerprinted phrase as
+    # its replacement text, and that text lives in `tools/mutate.py`
+    # whether or not the mutant is applied -- contaminating the tree by
+    # the guard's own definition. Attempted; it failed the assertion
+    # above in the unmutated tree.
+    #
+    # So the condition is constructed at run time from the fixture's
+    # own word lists and scanned as text. Nothing is written to a
+    # tracked file, and an assertion that finds nothing is not mistaken
+    # for a clean tree.
+    fixture = _fixture_module()
+    literal = f"regime {fixture.REGIME_WORDS[0]} for continuous integration"
+    planted = scan.scan_text(f"CONSTANT = {literal!r}{chr(10)}", data)
+    assert planted, (
+        "the scanner did not flag a phrase the fixture had just "
+        "fingerprinted, so the check above would pass over a real one"
+    )
+    assert {m.group for m in planted} == {"REGIMES"}, planted
+
+
 def _ci_jobs() -> dict:
     import yaml
 

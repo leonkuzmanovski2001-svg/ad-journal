@@ -42,6 +42,59 @@ Generate a separate value for `SESSION_SECRET` and for `SYNC_SECRET`.
 refuses to start if `SESSION_SECRET` and `APP_PASSWORD_HASH` hold the
 same value.
 
+## Running the tests
+
+Three steps, and the third fails without the second.
+
+```bash
+pip install -e ".[dev]" -c requirements.constraints.txt
+python tools/contamination/ci_fixture.py
+pytest
+```
+
+Expect `1264 passed, 2 skipped` and exit 0. Anything else is a bug in
+this repository, not in your machine.
+
+The middle step is the one that is easy to miss and impossible to skip.
+The contamination guard is fingerprinted against a source design that
+is not in this repository and never will be, so a fresh clone has no
+fingerprint file. The guard's tests then skip -- and `tests/conftest.py`
+fails any run with more than two skipped tests, because a skip is not a
+pass. The result is a suite that exits non-zero with nothing failing.
+`ci_fixture.py` builds a fingerprint file from a synthetic document
+containing nothing real, which is enough to make the machinery run.
+
+That was the state this repository shipped in. Continuous integration
+built the fixture and a person following this page had no way to, so
+the suite passed on the machine and failed for the first human to clone
+it. What fixed it was running the documented steps in a fresh clone of
+the published remote and reading the exit code.
+
+Enforced by tests/test_documented_setup.py, which extracts the commands
+from this section and runs them, and by
+tests/test_contamination_scanner.py::test_every_job_that_runs_the_suite_builds_fingerprints
+for the CI half.
+
+`-c requirements.constraints.txt` is not decoration. The lock pins the runtime
+dependencies the container installs, and `tests/test_dependency_lock.py`
+asserts that what ran the suite is what the lock describes -- a lock
+nobody installs being a claim about a build that never happened. Without
+the constraint, a plain install resolves whatever is newest and that
+assertion fails the first time any transitive dependency publishes a
+release. It did: a fresh clone resolved `idna` 3.20 against a lock
+pinning 3.19, on a repository whose suite had been green for weeks.
+
+It is a separate file from the lock because pip enters hash-checking
+mode as soon as a constraint carries a hash, and then refuses `-e .`
+outright -- an editable requirement has no single file to hash. The lock
+cannot be installed directly either: it covers the container as well and
+names a Linux-only wheel with no environment marker. So `tools/lock.py`
+writes the same resolution twice, once with hashes for the container and
+once without for this. Both come from one pass and cannot disagree.
+
+If you have the source design, the guard can additionally be run
+against the real material -- see *The contamination guard* below.
+
 ## Environment
 
 Every variable below appears in `.env.example`, and every variable in

@@ -328,6 +328,281 @@ def test_the_absent_reader_reports_one_that_should_be_there() -> None:
     assert unexpectedly_absent([], set()) == []
 
 
+CONSTRAINTS = REPO / "requirements.constraints.txt"
+
+
+def _constraint_pins() -> dict[str, str]:
+    pins = {}
+    for line in CONSTRAINTS.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "==" in line:
+            name, version = line.split("==", 1)
+            pins[name.strip().lower()] = version.strip()
+    return pins
+
+
+def tool_output_paths(tool) -> list[str]:
+    """Every module-level constant the lock tool writes a file to.
+
+    Discovered rather than listed, so a new output is redirected by any
+    test that redirects these -- which is the difference between a test
+    that writes into the repository and one that does not.
+    """
+    return sorted(
+        name
+        for name in dir(tool)
+        if name.isupper()
+        and isinstance(getattr(tool, name), Path)
+        and getattr(tool, name).suffix in (".lock", ".txt")
+    )
+
+
+def test_running_the_lock_tool_writes_nothing_into_the_repository() -> None:
+    """The guard, not the habit.
+
+    A tool with two outputs and a test that stubs one writes the other
+    for real. This runs the tool with its resolver replaced and every
+    discovered output redirected, then checks that both real files are
+    byte-identical to what they were.
+    """
+    tool = _lock_tool()
+    names = tool_output_paths(tool)
+    assert len(names) >= 2, (
+        f"only {names} look like output paths; the discovery this relies "
+        f"on has stopped finding them"
+    )
+
+    before = {name: getattr(tool, name).read_bytes() for name in names}
+
+    class Sink:
+        def write_text(self, text, encoding=None):
+            pass
+
+    def fake_resolve(requirements, *, platforms=()):
+        return {
+            "install": [
+                {
+                    "metadata": {"name": r.split("=")[0].split("[")[0], "version": "1.0"},
+                    "download_info": {"archive_info": {"hashes": {"sha256": "0" * 64}}},
+                }
+                for r in requirements
+            ]
+        }
+
+    original_resolve = tool.resolve
+    originals = {name: getattr(tool, name) for name in names}
+    try:
+        tool.resolve = fake_resolve
+        for name in names:
+            setattr(tool, name, Sink())
+        tool.main()
+    finally:
+        tool.resolve = original_resolve
+        for name, value in originals.items():
+            setattr(tool, name, value)
+
+    after = {name: getattr(tool, name).read_bytes() for name in names}
+    changed = sorted(name for name in names if before[name] != after[name])
+    assert not changed, (
+        f"running the lock tool modified {changed} in the working tree"
+    )
+
+
+def test_the_constraints_file_matches_the_lock() -> None:
+    """Two files, one resolution.
+
+    They are written by the same pass of `tools/lock.py`, so a
+    disagreement means one of them was edited by hand -- and the one a
+    development environment installs against disagreeing with the one
+    the container installs from is precisely the gap that made the
+    version assertion in this module decay.
+    """
+    locked = {name.lower(): version for name, version in _locked().items()}
+    pinned = _constraint_pins()
+
+    assert pinned, "the constraints file has no pins at all"
+    assert set(pinned) == set(locked), (
+        f"only in constraints: {sorted(set(pinned) - set(locked))}; "
+        f"only in the lock: {sorted(set(locked) - set(pinned))}"
+    )
+    disagreeing = [
+        f"{name}: lock {locked[name]}, constraints {pinned[name]}"
+        for name in sorted(locked)
+        if locked[name] != pinned[name]
+    ]
+    assert not disagreeing, disagreeing
+
+
+def _generated_outputs() -> dict[str, str]:
+    """What the resolver writes, with the resolution stubbed.
+
+    The committed files cannot answer a question about the generator:
+    a mutation of `tools/lock.py` does not change an artefact that is
+    only rewritten when someone runs it. A mutant that made the
+    constraints file carry hashes survived a full run for exactly that
+    reason -- every check read the file on disk.
+    """
+    tool = _lock_tool()
+    captured: dict[str, str] = {}
+
+    def fake_resolve(requirements, *, platforms=()):
+        return {
+            "install": [
+                {
+                    "metadata": {
+                        "name": r.split("=")[0].split("[")[0],
+                        "version": "1.0",
+                    },
+                    "download_info": {"archive_info": {"hashes": {"sha256": "0" * 64}}},
+                }
+                for r in requirements
+            ]
+        }
+
+    class Sink:
+        def __init__(self, name):
+            self.name = name
+
+        def write_text(self, text, encoding=None):
+            captured[self.name] = text
+
+    names = tool_output_paths(tool)
+    original_resolve = tool.resolve
+    originals = {name: getattr(tool, name) for name in names}
+    try:
+        tool.resolve = fake_resolve
+        for name in names:
+            setattr(tool, name, Sink(name))
+        tool.main()
+    finally:
+        tool.resolve = original_resolve
+        for name, value in originals.items():
+            setattr(tool, name, value)
+    return captured
+
+
+def test_the_generator_writes_constraints_without_hashes() -> None:
+    """Asserted against the generator's output, not the committed file.
+
+    A hash in a constraints file puts pip into hash-checking mode, and
+    pip then refuses `pip install -e .` outright: an editable
+    requirement has no single file to hash. Measured -- that is the
+    error a fresh environment gets, and it is why the lock itself
+    cannot serve as constraints.
+    """
+    written = _generated_outputs()
+    assert "CONSTRAINTS" in written, (
+        f"the tool wrote no constraints file; it wrote {sorted(written)}"
+    )
+    constraints = written["CONSTRAINTS"]
+
+    assert "--hash=" not in constraints, (
+        "the generator puts hashes in the constraints file, which makes "
+        "every editable install using it fail"
+    )
+    pins = [
+        line for line in constraints.splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert pins, "the generator wrote a constraints file with no pins"
+    for line in pins:
+        assert line.count("==") == 1 and " " not in line.strip(), (
+            f"a constraints line pip cannot read: {line!r}"
+        )
+
+    # The control: the lock, from the same run, does carry them. A
+    # reader that found no hashes anywhere would pass the assertion
+    # above without looking at anything.
+    assert "--hash=sha256:" in written["LOCK"], (
+        "the lock written by the same pass carries no hashes either, so "
+        "this is reading something other than the generator's output"
+    )
+
+
+def test_the_constraints_file_carries_no_hashes() -> None:
+    """The whole reason it is a second file.
+
+    A hash in a constraints file puts pip into hash-checking mode, and
+    pip then refuses `pip install -e .` because an editable requirement
+    has no single file to hash. Measured: that is the error a fresh
+    environment gets, and it is why constraining with the lock itself
+    does not work.
+    """
+    assert "--hash=" not in CONSTRAINTS.read_text(encoding="utf-8"), (
+        "the constraints file carries hashes, which makes every install "
+        "using it fail on the editable requirement"
+    )
+
+
+def install_commands() -> dict[str, list[str]]:
+    """Every documented or automated way this project installs itself.
+
+    Keyed by where it was found. The README's and the workflow's are
+    read from those files rather than restated, because the assertion
+    below is about them and not about a copy.
+    """
+    import re
+
+    import yaml
+
+    found: dict[str, list[str]] = {}
+
+    workflow = yaml.safe_load(
+        (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    for job, body in workflow["jobs"].items():
+        for step in body.get("steps", []):
+            for line in step.get("run", "").splitlines():
+                if "pip install -e" in line:
+                    found.setdefault(f"ci.yml::{job}", []).append(line.strip())
+
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    for line in readme.splitlines():
+        if "pip install -e" in line and not line.strip().startswith(("#", "*", "-")):
+            found.setdefault("README.md", []).append(line.strip())
+
+    return found
+
+
+def test_every_install_is_constrained_by_the_lock() -> None:
+    """An unconstrained install makes the assertion below a time bomb.
+
+    `test_the_installed_versions_match_the_lock` says that what ran the
+    suite is what the lock describes. Nothing made that true: the lock
+    was only ever installed by the container, and every other
+    environment resolved whatever was newest. So the assertion held
+    exactly until a transitive dependency published, and then failed
+    for everyone on a fresh clone, having passed for weeks on machines
+    whose environments predated the release.
+
+    Measured rather than reasoned: a fresh clone of the published
+    repository resolved `idna` 3.20 against a lock pinning 3.19, and
+    the suite exited non-zero on a tree nobody had touched.
+    """
+    unconstrained = {
+        where: [c for c in commands if "-c requirements.constraints.txt" not in c]
+        for where, commands in install_commands().items()
+    }
+    offenders = {where: c for where, c in unconstrained.items() if c}
+    assert not offenders, (
+        f"these install without constraining to the lock, so the version "
+        f"assertion in this module decays with time rather than holding: "
+        f"{offenders}"
+    )
+
+
+def test_the_install_reader_finds_the_real_commands() -> None:
+    """The control: it reads both files and would notice a bare install."""
+    found = install_commands()
+    assert "README.md" in found, "no documented install command was found"
+    assert any(k.startswith("ci.yml::") for k in found), "no CI install found"
+    assert sum(len(v) for v in found.values()) >= 4, found
+
+    # And the emptiness case is a failure, not a pass: a reader that
+    # finds nothing satisfies the check above vacuously.
+    assert all(commands for commands in found.values())
+
+
 def test_the_installed_versions_match_the_lock() -> None:
     """What ran the suite is what the lock describes.
 
@@ -453,13 +728,22 @@ def test_the_lock_tool_resolves_each_architecture_on_its_own() -> None:
         def write_text(self, text, encoding=None):
             written["text"] = text
 
-    original_resolve, original_lock = tool.resolve, tool.LOCK
+    # Every output path, not the one that existed when this was
+    # written. Adding a second output to the tool while this redirected
+    # only the first made a test write stub data into a tracked file --
+    # `requirements.constraints.txt`, pinned at the fake version "1.0",
+    # in the working tree, from a full run of the suite.
+    original_resolve = tool.resolve
+    originals = {name: getattr(tool, name) for name in tool_output_paths(tool)}
     try:
         tool.resolve = fake_resolve
-        tool.LOCK = Sink()
+        for name in originals:
+            setattr(tool, name, Sink())
         tool.main()
     finally:
-        tool.resolve, tool.LOCK = original_resolve, original_lock
+        tool.resolve = original_resolve
+        for name, value in originals.items():
+            setattr(tool, name, value)
 
     # One resolution for this machine, then one per architecture group.
     assert requested[0] == (), "the first resolution should be this machine's"

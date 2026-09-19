@@ -402,6 +402,28 @@ async def test_the_engine_this_application_builds_produces_a_sanitised_error(
     from ad_journal.db.session import create_engine
 
     engine = create_engine(every_dialect_async)
+
+    # Recorded at build time, reported only on failure.
+    #
+    # This test has failed inside a full run and passed in isolation for
+    # four rounds, and every explanation offered for it has been wrong.
+    # A bare `IntegrityError` arriving here means SQLAlchemy's dispatch
+    # loop consulted no listener that returned anything: `engine/base.py`
+    # raises the wrapped error only from the branch below `if newraise`.
+    #
+    # So the question the next occurrence has to answer is whether the
+    # listener was ever attached, and that cannot be reconstructed from
+    # the exception afterwards. The two answers point in opposite
+    # directions -- absent means `install` did not take, present means
+    # the dispatch did not run it.
+    dialect = engine.sync_engine.dialect
+    attached = {
+        "listener attached": sanitise._replace in list(dialect.dispatch.handle_error),
+        "listeners on the dialect": len(list(dialect.dispatch.handle_error)),
+        "dialect._has_events": dialect._has_events,
+        "install is": getattr(sanitise.install, "__qualname__", repr(sanitise.install)),
+        "dialect id": hex(id(dialect)),
+    }
     try:
         async with engine.begin() as connection:
             await connection.execute(sqlalchemy.text("DROP TABLE IF EXISTS shapes"))
@@ -423,9 +445,10 @@ async def test_the_engine_this_application_builds_produces_a_sanitised_error(
         await engine.dispose()
 
     assert isinstance(caught, SanitisedDatabaseError), (
-        f"the application's own engine raised {type(caught).__name__}, so the "
-        f"listener is not installed on it and the only thing standing between "
-        f"a row and a log is a regular expression"
+        f"the application's own engine raised {type(caught).__name__}, so "
+        f"nothing the dispatch consulted replaced it and the only thing "
+        f"standing between a row and a log is a regular expression. "
+        f"State recorded when the engine was built: {attached}"
     )
 
     rendered = f"{caught!r} {caught}"
