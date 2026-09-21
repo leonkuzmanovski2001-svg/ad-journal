@@ -78,6 +78,109 @@ CREATE TABLE playbooks (
 # driver it does not use would be the same mistake one step sideways.
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  What was true when the listener did not replace
+# ══════════════════════════════════════════════════════════════════════
+#
+# Three different tests in this module have failed with a raw
+# `IntegrityError`, intermittently, always on PostgreSQL, never on
+# SQLite, across four rounds. Every explanation offered so far has been
+# wrong, and the one occurrence that was instrumented was not the one
+# that fired.
+#
+# `sqlalchemy.exc.IntegrityError` means SQLAlchemy's own wrapping ran,
+# so the question is not whether the error was caught. Read out of
+# `engine/base.py` rather than assumed, there are two dispatch sites
+# and they gate differently:
+#
+#   _handle_dbapi_exception .......... `dialect._has_events` and not
+#                                      `skip_user_error_events`
+#   _handle_dbapi_exception_noconnection ... `dialect._has_events` alone
+#
+# Both end `if newraise: raise newraise ... elif should_wrap: raise
+# sqlalchemy_exception`, so a wrapped error arriving unreplaced means
+# no listener returned one -- either the gate was shut or the dispatch
+# list was empty. The function names in the exception's own traceback
+# say which site it came through, and whether it arrived via execute or
+# via commit. The other facts cannot distinguish that.
+#
+# Recorded at failure time, not at build time: the earlier version
+# recorded when the engine was made, which cannot show a gate that
+# closed afterwards.
+
+_BUILD_STATE: dict[int, dict] = {}
+
+
+def _dispatch_facts(engine) -> dict:
+    """What the dispatch looks like from here, right now."""
+    sync = getattr(engine, "sync_engine", engine)
+    dialect = sync.dialect
+    listeners = list(dialect.dispatch.handle_error)
+    return {
+        "_has_events": dialect._has_events,
+        "listeners": len(listeners),
+        "_replace present": sanitise._replace in listeners,
+        "install is": getattr(sanitise.install, "__qualname__", "not a function"),
+        "skip_user_error_events (engine)": dict(
+            getattr(sync, "_execution_options", {})
+        ).get("skip_user_error_events", False),
+        "dialect": hex(id(dialect)),
+    }
+
+
+def _traceback_names(error) -> list[str]:
+    """`file:function` for each frame, and nothing else.
+
+    Names and filenames only. `extract_tb` also carries the source line
+    of each frame, and a source line from a test that builds an INSERT
+    could carry the canary into an assertion message -- which would put
+    the row in the output of the test whose whole subject is keeping it
+    out. Dropped here rather than trusted not to matter.
+    """
+    import os
+    import traceback
+
+    return [
+        f"{os.path.basename(frame.filename)}:{frame.name}"
+        for frame in traceback.extract_tb(error.__traceback__)
+    ]
+
+
+def listener_state(engine, error=None) -> dict:
+    """Everything worth knowing, safe to put in a failure message."""
+    state = {"at build": _BUILD_STATE.get(id(engine), "not recorded")}
+    state["at failure"] = _dispatch_facts(engine)
+    if error is not None:
+        state["type"] = type(error).__name__
+        state["through"] = _traceback_names(error)
+    _refuse_row_content(state)
+    return state
+
+
+def _refuse_row_content(state) -> None:
+    """None of this may carry a row.
+
+    Asserted rather than assumed, because every one of these values is
+    read off an object that has just been handling row data, and a
+    diagnostic that leaks is worse than no diagnostic.
+
+    Enforced by tests/test_driver_redaction.py::test_the_diagnostic_carries_no_row_content.
+    """
+    rendered = repr(state)
+    for secret in (NAME, THESIS, CANARY):
+        # Both forms. `CANARY` contains a backslash, a quote and a
+        # newline, so `repr` escapes them and the raw value never
+        # appears in repr'd output -- the first version of this guard
+        # compared the unescaped secret against escaped text and could
+        # not fire at all. Its own control found that, which is the
+        # argument for controls on instruments.
+        for form in (secret, repr(secret)[1:-1]):
+            assert form not in rendered, (
+                "the listener diagnostic carries row content, which is "
+                "the thing this module exists to keep out of output"
+            )
+
+
 async def _engine(url: str, *, sanitised: bool):
     engine = create_async_engine(url, future=True, hide_parameters=True)
     if sanitised:
@@ -85,6 +188,11 @@ async def _engine(url: str, *, sanitised: bool):
     async with engine.begin() as connection:
         await connection.execute(sqlalchemy.text("DROP TABLE IF EXISTS playbooks"))
         await connection.execute(sqlalchemy.text(SCHEMA))
+    # Every engine this module builds carries it, so whichever test
+    # fires next has the record rather than the one that was guessed.
+    _BUILD_STATE[id(engine)] = _dispatch_facts(engine) | {
+        "install called by the test": sanitised
+    }
     return engine
 
 
@@ -180,7 +288,8 @@ async def test_a_driver_error_carries_no_row_content(
     described = (
         f"kind={kind} type={type(error).__name__} "
         f"sqlstate={getattr(error, 'sqlstate', None)!r} "
-        f"constraint={getattr(error, 'constraint', None)!r}"
+        f"constraint={getattr(error, 'constraint', None)!r} "
+        f"{listener_state(engine, error)}"
     )
     assert NAME not in rendered, (
         f"the name reached the {kind} error. {described}\n{rendered[:600]}"
@@ -189,6 +298,46 @@ async def test_a_driver_error_carries_no_row_content(
         f"the thesis reached the {kind} error. {described}\n{rendered[:600]}"
     )
     assert "DETAIL" not in rendered, f"{described}\n{rendered[:600]}"
+
+
+async def test_the_diagnostic_carries_no_row_content(every_dialect_async) -> None:
+    """The instrument gets the treatment everything else here gets.
+
+    Every value in it is read off an object that has just handled row
+    data, so "it should be fine" is not an answer. `extract_tb` carries
+    the source line of each frame as well as the name, and a frame
+    inside a test that builds an INSERT would put the canary in the
+    message of the test whose subject is keeping it out.
+
+    Both halves: the real state from a real failure carries nothing,
+    and the guard that asserts so can actually fire.
+    """
+    engine = await _engine(every_dialect_async, sanitised=True)
+    try:
+        error = await _violate(engine, "unique")
+    finally:
+        await engine.dispose()
+
+    rendered = repr(listener_state(engine, error))
+    assert NAME not in rendered, rendered[:400]
+    assert THESIS not in rendered, rendered[:400]
+    assert CANARY not in rendered, rendered[:400]
+
+    # It reports something, rather than being empty and safe.
+    assert "at failure" in rendered and "through" in rendered
+
+    # The control: the refusal is reachable, in both forms. Without
+    # this, a guard that never fires and a guard that cannot fire look
+    # identical -- and this one could not fire, because `CANARY` holds
+    # characters `repr` escapes.
+    with pytest.raises(AssertionError, match="carries row content"):
+        _refuse_row_content({"planted": NAME})
+
+    # Nested, which is the shape a real leak would take: `through` is
+    # a list, and a frame's source line landing in it is the failure
+    # this guard is for.
+    with pytest.raises(AssertionError, match="carries row content"):
+        _refuse_row_content({"through": ["base.py:execute", THESIS]})
 
 
 @pytest.mark.parametrize("kind", VIOLATIONS)
@@ -202,7 +351,10 @@ async def test_the_sanitised_error_keeps_what_an_operator_needs(
     finally:
         await engine.dispose()
 
-    assert isinstance(error, SanitisedDatabaseError), type(error)
+    assert isinstance(error, SanitisedDatabaseError), (
+        f"{type(error).__name__} arrived unreplaced. "
+        f"{listener_state(engine, error)}"
+    )
 
     # That it is the violation this test provoked, not something else
     # that also failed. A dropped connection to the test server also
@@ -403,27 +555,6 @@ async def test_the_engine_this_application_builds_produces_a_sanitised_error(
 
     engine = create_engine(every_dialect_async)
 
-    # Recorded at build time, reported only on failure.
-    #
-    # This test has failed inside a full run and passed in isolation for
-    # four rounds, and every explanation offered for it has been wrong.
-    # A bare `IntegrityError` arriving here means SQLAlchemy's dispatch
-    # loop consulted no listener that returned anything: `engine/base.py`
-    # raises the wrapped error only from the branch below `if newraise`.
-    #
-    # So the question the next occurrence has to answer is whether the
-    # listener was ever attached, and that cannot be reconstructed from
-    # the exception afterwards. The two answers point in opposite
-    # directions -- absent means `install` did not take, present means
-    # the dispatch did not run it.
-    dialect = engine.sync_engine.dialect
-    attached = {
-        "listener attached": sanitise._replace in list(dialect.dispatch.handle_error),
-        "listeners on the dialect": len(list(dialect.dispatch.handle_error)),
-        "dialect._has_events": dialect._has_events,
-        "install is": getattr(sanitise.install, "__qualname__", repr(sanitise.install)),
-        "dialect id": hex(id(dialect)),
-    }
     try:
         async with engine.begin() as connection:
             await connection.execute(sqlalchemy.text("DROP TABLE IF EXISTS shapes"))
@@ -448,7 +579,7 @@ async def test_the_engine_this_application_builds_produces_a_sanitised_error(
         f"the application's own engine raised {type(caught).__name__}, so "
         f"nothing the dispatch consulted replaced it and the only thing "
         f"standing between a row and a log is a regular expression. "
-        f"State recorded when the engine was built: {attached}"
+        f"{listener_state(engine, caught)}"
     )
 
     rendered = f"{caught!r} {caught}"

@@ -434,19 +434,136 @@ def _replace(context) -> BaseException | None:
         return _EMPTY_REPLACEMENT
 
 
+class ListenerNotInstalled(RuntimeError):
+    """`install` ran and the listener is not on the dispatch.
+
+    Raised rather than worked around. An engine in this state answers a
+    constraint violation with the driver's own exception, and on
+    PostgreSQL that carries `DETAIL:  Key (name)=(<the value>)` -- the
+    row this module exists to remove.
+
+    The application builds one engine at startup, so this refuses to
+    start rather than running a whole process lifetime with the primary
+    defence absent. Fail-closed is the trade.
+
+    Enforced by tests/test_whitelist_only.py::test_install_refuses_when_the_listener_does_not_take.
+    """
+
+
+def _installation_report(facts: dict) -> str:
+    """The diagnostic, proven unable to carry a row.
+
+    Every value here is read from objects that have just been handling
+    row data, so "these are only booleans" is checked rather than
+    assumed -- the type of each value is asserted before it can reach
+    an exception message. A guard on the same module's log output could
+    not fire for two rounds because it compared a raw value against
+    escaped text; this one refuses anything that is not a primitive.
+
+    Enforced by tests/test_whitelist_only.py::test_the_installation_report_cannot_carry_a_row.
+    """
+    for name, value in facts.items():
+        assert isinstance(value, (bool, int, tuple)), (
+            f"{name} is a {type(value).__name__}; the installation report "
+            f"takes primitives only, so that it cannot carry row content"
+        )
+        if isinstance(value, tuple):
+            assert all(isinstance(part, int) for part in value), name
+    return ", ".join(f"{name}={value}" for name, value in facts.items())
+
+
 def install(engine) -> None:
-    """Attach the listener to one engine.
+    """Attach the listener to one engine, and check that it took.
 
     Attached per engine rather than to the `Engine` class, so a test
     that wants the raw driver error can build an engine without it --
     and so nothing in this process is affected by an engine somebody
     else made.
 
-    Enforced by tests/test_driver_redaction.py::test_a_driver_error_carries_no_row_content.
+    **The postcondition is the point.** This function used to call
+    `event.contains` and, on a False answer, `event.listen`, and return
+    without looking. Measured on run 37 of 40 full suite runs: it
+    returned having attached nothing. `dialect._has_events` was False
+    and the dispatch list was empty, three lines after the call, with
+    the real function -- so the gate in `engine/base.py` skipped the
+    dispatch entirely and the driver's error was raised with the row in
+    it. Intermittent, PostgreSQL only, across three different tests and
+    four rounds of wrong explanations.
+
+    That makes this a defence that could silently decline, which is the
+    round-eight rule applied to the one function the sweep missed: it
+    trusted `event.contains` and never checked the thing it exists to
+    do.
+
+    It does not retry. A retry would make the symptom go away and take
+    the cause with it.
+
+    `_has_events` is private and is checked anyway, because it is the
+    exact condition `Connection._handle_dbapi_exception` gates the
+    dispatch on. Checking a public approximation of it would be
+    checking something other than what decides.
+
+    Enforced by tests/test_driver_redaction.py::test_a_driver_error_carries_no_row_content
+    and tests/test_whitelist_only.py::test_install_refuses_when_the_listener_does_not_take.
     """
+    import gc
+
     target = getattr(engine, "sync_engine", engine)
-    if not event.contains(target, "handle_error", _replace):
+
+    dialect = target.dialect
+
+    # The decision is made against the dispatch, never against
+    # `event.contains`.
+    #
+    # Measured: `contains` answered True for a fresh engine that had
+    # nothing attached, so `listen` was skipped and the engine ran
+    # without the defence. SQLAlchemy keys registrations by
+    # `(id(target), identifier, id(fn))` -- memory addresses -- and
+    # removes them through a weakref callback on the dispatch
+    # collection. An async engine holds greenlet and connection-pool
+    # cycles, so that callback waits for the cyclic collector rather
+    # than running at dispose; until it does, the key of a dead engine
+    # answers for whatever the allocator puts at that address next.
+    # Recorded at the moment of failure: contains_before=True,
+    # listen_called=False, attached=0, registry_size=308,
+    # gc_counts=(504, 0, 7).
+    #
+    # The dispatch list is the thing the dispatch loop reads, so it is
+    # the thing to ask. `contains` is still recorded in the report
+    # below, because which of the two disagreed is worth knowing.
+    claimed_before = event.contains(target, "handle_error", _replace)
+    listened = _replace not in list(dialect.dispatch.handle_error)
+    if listened:
         event.listen(target, "handle_error", _replace, retval=True)
+    claimed_after = event.contains(target, "handle_error", _replace)
+
+    attached = list(dialect.dispatch.handle_error)
+    if dialect._has_events and _replace in attached:
+        return
+
+    try:
+        from sqlalchemy.event import registry as _registry
+
+        registered = len(_registry._key_to_collection)
+    except Exception:  # noqa: BLE001 -- a diagnostic, never the guarantee
+        registered = -1
+
+    raise ListenerNotInstalled(
+        "the sanitising listener is not attached after install: "
+        + _installation_report(
+            {
+                "contains_before": claimed_before,
+                "contains_after": claimed_after,
+                "listen_called": listened,
+                "has_events": bool(dialect._has_events),
+                "attached": len(attached),
+                "target_id": id(target),
+                "dialect_id": id(dialect),
+                "registry_size": registered,
+                "gc_counts": gc.get_count(),
+            }
+        )
+    )
 
 
 def is_integrity_error(exception: BaseException) -> bool:

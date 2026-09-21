@@ -638,6 +638,231 @@ def test_a_listener_that_cannot_describe_still_replaces(monkeypatch) -> None:
     assert CANARY not in str(replaced)
 
 
+def test_install_refuses_when_the_listener_does_not_take(monkeypatch) -> None:
+    """The postcondition, with the condition constructed rather than waited for.
+
+    `install` used to call `event.contains`, conditionally
+    `event.listen`, and return without checking. Measured on run 37 of
+    40 full suite runs: it returned having attached nothing --
+    `_has_events` False, dispatch empty, the real function, three lines
+    after the call. An engine in that state hands back the driver's own
+    error, and on PostgreSQL that carries the row.
+
+    Constructed here by making `event.listen` a no-op, which is the
+    observable shape of whatever happened: the call is made and nothing
+    attaches.
+    """
+    from sqlalchemy import create_engine as _create_engine
+
+    from ad_journal.db.sanitise import ListenerNotInstalled
+
+    engine = _create_engine("sqlite://")
+    monkeypatch.setattr(sanitise.event, "listen", lambda *a, **k: None)
+
+    with pytest.raises(ListenerNotInstalled) as raised:
+        sanitise.install(engine)
+
+    message = str(raised.value)
+    # The facts that split the remaining question.
+    for name in ("contains_before", "contains_after", "listen_called",
+                 "has_events", "attached", "registry_size", "gc_counts"):
+        assert name in message, f"{name} is not in the report: {message}"
+
+
+def _registration_key(engine):
+    """The tuple SQLAlchemy files a registration under.
+
+    `(id(target), identifier, id(fn))`, from
+    `sqlalchemy/event/registry.py` -- memory addresses, both of them.
+    Read out of the library rather than restated: the id is taken from
+    the same object `install` passes to `event.listen`.
+    """
+    target = getattr(engine, "sync_engine", engine)
+    return (id(target), "handle_error", id(sanitise._replace))
+
+
+def test_a_registration_key_outlives_the_engine_until_a_cyclic_collection() -> None:
+    """The window, measured rather than argued.
+
+    This is the fact the whole four-round failure rests on. The key is
+    removed by a weakref callback on the dispatch collection, and an
+    engine holds reference cycles, so the callback waits for the cyclic
+    collector. Between `dispose()` and the next collection the key of a
+    dead engine is still in the registry, answering for its address.
+
+    Both halves asserted, because "still present" alone would also be
+    true of a key that is never removed at all.
+    """
+    import gc
+
+    from sqlalchemy import create_engine as _create_engine
+
+    engine = _create_engine("sqlite://")
+    sanitise.install(engine)
+    key = _registration_key(engine)
+    assert key in sanitise.event.registry._key_to_collection
+
+    engine.dispose()
+    del engine
+
+    assert key in sanitise.event.registry._key_to_collection, (
+        "the key is cleared at dispose, so the window this module "
+        "documents does not exist and the explanation is wrong"
+    )
+
+    gc.collect()
+    assert key not in sanitise.event.registry._key_to_collection, (
+        "the key outlives a cyclic collection, so it is leaked rather "
+        "than merely delayed"
+    )
+
+
+def test_install_attaches_when_a_surviving_key_holds_a_reused_address() -> None:
+    """The failure, constructed, and deterministic.
+
+    An address collision cannot be forced on demand: with the collector
+    disabled nothing is freed, so no address is ever reused -- measured
+    at 20000 engines, registry growing 6 -> 40006, no collision. So the
+    condition that collision *produces* is built directly instead: a
+    live engine whose registration key is already in the registry while
+    its dispatch is empty.
+
+    That is exactly what the failing run recorded --
+    `contains_before=True, listen_called=False, attached=0` -- and this
+    fails on the old logic every time rather than one run in twenty.
+    """
+    from sqlalchemy import create_engine as _create_engine
+
+    registry = sanitise.event.registry
+    engine = _create_engine("sqlite://")
+    target = engine
+    dialect = engine.dialect
+    key = _registration_key(engine)
+
+    # The state an address collision leaves behind.
+    planted = key not in registry._key_to_collection
+    if planted:
+        registry._key_to_collection[key] = {}
+    try:
+        # The old decision, evaluated here rather than described.
+        old_logic_would_skip = sanitise.event.contains(
+            target, "handle_error", sanitise._replace
+        )
+        assert old_logic_would_skip, (
+            "the registry does not claim this engine, so the condition "
+            "being reproduced is not present"
+        )
+        assert sanitise._replace not in list(dialect.dispatch.handle_error), (
+            "the dispatch already holds the listener, so there is nothing "
+            "for the stale claim to hide"
+        )
+
+        # The new decision reads the dispatch, so it attaches anyway.
+        sanitise.install(engine)
+
+        assert sanitise._replace in list(dialect.dispatch.handle_error)
+        assert dialect._has_events
+    finally:
+        if planted:
+            registry._key_to_collection.pop(key, None)
+
+
+def test_install_ignores_a_registry_that_claims_a_listener_it_does_not_have() -> None:
+    """The measured failure, constructed.
+
+    `event.contains` answered True for a fresh engine whose dispatch
+    was empty, so `install` skipped `listen` and returned having
+    attached nothing. SQLAlchemy keys registrations by memory address
+    and clears them through a weakref callback on the dispatch
+    collection; an async engine's cycles delay that callback until the
+    cyclic collector runs, so a dead engine's key answers for whatever
+    is allocated at its address next.
+
+    Here `contains` is made to lie outright, which is the same
+    observable condition without waiting for an allocator to repeat
+    itself.
+    """
+    from sqlalchemy import create_engine as _create_engine
+
+    engine = _create_engine("sqlite://")
+    dialect = engine.dialect
+    assert sanitise._replace not in list(dialect.dispatch.handle_error)
+
+    real_contains = sanitise.event.contains
+    sanitise.event.contains = lambda *a, **k: True
+    try:
+        sanitise.install(engine)
+    finally:
+        sanitise.event.contains = real_contains
+
+    assert sanitise._replace in list(dialect.dispatch.handle_error), (
+        "install trusted the registry over the dispatch, which is the "
+        "defect that ran an engine without the listener"
+    )
+    assert dialect._has_events
+
+
+def test_install_does_not_retry(monkeypatch) -> None:
+    """One attempt. A retry would hide the cause behind a success.
+
+    Counted rather than asserted from the code: a second `listen` call
+    would make the symptom intermittent-and-then-gone, which is the
+    state this spent four rounds in.
+    """
+    from sqlalchemy import create_engine as _create_engine
+
+    from ad_journal.db.sanitise import ListenerNotInstalled
+
+    engine = _create_engine("sqlite://")
+    calls = []
+    monkeypatch.setattr(
+        sanitise.event, "listen", lambda *a, **k: calls.append(a)
+    )
+
+    with pytest.raises(ListenerNotInstalled):
+        sanitise.install(engine)
+
+    assert len(calls) == 1, f"listen was called {len(calls)} times"
+
+
+def test_install_attaches_and_is_idempotent() -> None:
+    """The control: it has not become a function that always raises."""
+    from sqlalchemy import create_engine as _create_engine
+
+    engine = _create_engine("sqlite://")
+    sanitise.install(engine)
+
+    dialect = engine.dialect
+    assert dialect._has_events
+    assert sanitise._replace in list(dialect.dispatch.handle_error)
+
+    # Twice is not an error, and does not attach twice.
+    sanitise.install(engine)
+    assert list(dialect.dispatch.handle_error).count(sanitise._replace) == 1
+
+
+def test_the_installation_report_cannot_carry_a_row() -> None:
+    """Primitives only, refused at the boundary rather than trusted.
+
+    Every value in the report is read off an object that has just
+    handled row data. The guard on this module's log output could not
+    fire for two rounds because it compared a raw value against text
+    that had already been escaped; this one does not compare values at
+    all -- it refuses anything that is not a primitive.
+    """
+    from ad_journal.db.sanitise import _installation_report
+
+    rendered = _installation_report(
+        {"contains_before": False, "attached": 0, "gc_counts": (1, 2, 3)}
+    )
+    assert "contains_before=False" in rendered
+    assert CANARY not in rendered
+
+    # The control: a string value is refused, whatever it holds.
+    with pytest.raises(AssertionError, match="primitives only"):
+        _installation_report({"leaked": f"DETAIL: Key (n)=({CANARY})"})
+
+
 def test_a_base_exception_does_not_escape_the_listener(monkeypatch) -> None:
     """`Exception` is the wrong boundary for a callback that must not raise.
 

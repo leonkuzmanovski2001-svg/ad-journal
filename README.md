@@ -364,6 +364,35 @@ tool's own behaviour is tested in `tests/test_audit_tool.py`, which runs
 it against a throwaway repository carrying a planted violation of each
 kind, and against one that is not a repository at all.
 
+### Publishing
+
+Commit metadata carries no personal detail: author and committer are the
+same noreply address, both timestamps are `+0000`, and the audit fails
+the run over either. `git commit --amend --date=` sets the author date
+alone, which is how a local `+0200` offset reached a commit that had
+been checked -- the audit caught it, and a rewrite with both
+`GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` fixed it.
+
+**The public remote is never force-pushed.** Once a commit is published,
+someone may hold it. Rewriting the branch under them replaces history
+they have with history they do not, and nothing they run will say so.
+Before publication the public tree was one curated commit, amended each
+round; after publication that stops, and a change is an ordinary commit
+on top. A fix made in the open is a commit, not a redaction.
+
+Before any push, the documented setup is run against a fresh clone:
+
+```bash
+python tools/stranger.py
+```
+
+It clones from git rather than copying a working tree, and that is the
+point rather than a convenience. A check run against the working tree
+sees files that are present but not added; a clone sees exactly what was
+committed. The two differed by one `git add` once, and a "clean checkout,
+exit 0" that had been reported was measured against a file the clone
+would not have had.
+
 The scanner's machinery is proven by `tests/test_contamination_scanner.py`
 against fingerprints built at runtime from invented prose, so it needs
 nothing external and cannot skip. To additionally run the guard against
@@ -512,6 +541,18 @@ mutation of the check left the control passing and the mutant survived
 twice. Two copies of a rule are two rules, and the second one is the
 one nobody maintains.
 
+A sweep that approves too much is the same defect wearing the other
+face. The engine-coverage sweep treated a module as an enclosing scope,
+so a single `install()` anywhere in a file marked every engine in that
+file as covered -- including engines built deliberately without one. It
+went unnoticed until a new test added an `install()` call to a file
+that had an excused site in it, and the excuse became redundant. A
+check that cannot fail and a check that passes everything look
+identical in a green run. Enforced by
+tests/test_every_engine_is_covered.py::test_the_scanner_resolves_a_renamed_import,
+whose control now includes a covered and an uncovered engine in one
+file.
+
 That is a check now, not a habit: any module carrying a floor, a
 ceiling, a cap or a pinned literal must be one the mutation tool never
 deselects, and
@@ -599,56 +640,103 @@ parses rather than searches: a commented-out `event.listen(` inflated
 the first version's count, which is this page's other recurring defect
 arriving for the third time.
 
-### The mechanism above was wrong for two rounds
+### The mechanism, after three wrong explanations
 
-What is written above is the second explanation. The first one was
-confident, plausible, written into three docstrings and this file, and
-wrong.
-
-The symptom was real: a seal-trigger violation arriving as a raw
+The symptom: a seal or constraint violation arriving as a raw
 `sqlalchemy.exc.IntegrityError` with the row in its message, about one
-full suite run in three, read as a flaky test for three rounds. The
-explanation was that `_replace` was raising, and that SQLAlchemy treats
-a listener that raises as one that declined and re-raises the original.
+full suite run in three at first and one in twenty later, always on
+PostgreSQL, never on SQLite, across three different tests. It was read
+as a flaky test for three rounds.
 
-The second half of that is not what the library does. The dispatch loop
-assigns a raising listener's exception to `newraise` and raises *that*
-from the original. A bare `IntegrityError` is what comes out of the
-`elif should_wrap` branch below it, which is reached only when
-`newraise` is falsy -- when every listener returned `None`, or when no
-listener ran. So a raising `_replace` cannot produce the symptom that
-was attributed to it.
+**Two explanations were published here and both were wrong. Both are
+retracted.**
 
-**The cause is unconfirmed.** What is established: the hardening was
-worth doing on its own terms and closes a real leak, measured; the
-mechanism written down for it was not the mechanism; and the symptom
-has not recurred since, which is not evidence of a fix. What was
-checked and found not to explain it: every engine built without
-`sanitise.install`, enumerated by
-tests/test_every_engine_is_covered.py -- the two that carry no listener
-do so deliberately and neither is on the seal path, and a missing
-listener fails deterministically rather than one run in three.
+The first said `_replace` was raising and that SQLAlchemy treats a
+listener that raises as one that declined, re-raising the original.
+Reading `engine/base.py` settled that it cannot: a raising listener has
+its own exception raised with the original attached, while a bare
+`IntegrityError` comes from the `elif should_wrap` branch, reached only
+when no listener returned anything.
 
-It surfaced again while this was being written, which is the most that
-can be said for it. One full run in fifteen failed, in
-`test_driver_redaction.py::test_a_driver_error_carries_no_row_content`
-on PostgreSQL; the fourteen runs after it were clean and it has not
-reproduced in isolation. The test carries diagnostic detail printed on
-failure -- which kind of violation, which exception type, which
-SQLSTATE -- added in an earlier round for exactly this moment, and that
-output was discarded by the command that ran it. So the one observation
-available is again unexplained, for a new reason, and the standing
-hypothesis recorded beside the test is still the one to check first: a
-transient connection to the temporary server failing in a way that is
-not the violation the test provoked.
+The second said the cause was unconfirmed and offered "a transient
+connection to the temporary server" as the standing hypothesis. That
+was not a mechanism, and it was wrong too.
 
-The cost of the first explanation is worth stating plainly, because it
-is the reason this section exists: it was accepted because five clean
-runs followed the fix. Correlation arriving after a plausible story is
-the most convincing evidence there is and it is not evidence. Fourteen
-clean runs are being reported here as fourteen clean runs for the same
-reason. Reading the library took ten minutes and settled the mechanism;
-nothing has yet settled the cause.
+**The cause, measured.** `install` verified nothing. It asked
+`event.contains` whether the listener was already attached and, on a
+True answer, returned without attaching anything. An instrumented
+postcondition caught it on its first full run:
+
+```
+contains_before=True   contains_after=True   listen_called=False
+has_events=False       attached=0
+registry_size=308      gc_counts=(504, 0, 7)
+```
+
+`contains` said the listener was present on a fresh engine whose
+dispatch was empty. SQLAlchemy files a registration under
+`(id(target), identifier, id(fn))` -- two memory addresses -- and
+clears it through a weakref callback on the dispatch collection. An
+engine holds reference cycles, so that callback waits for the **cyclic**
+collector rather than running at `dispose()`. Between a dispose and the
+next collection, a dead engine's key is still in the registry answering
+for its address, and whatever the allocator puts there next inherits
+the answer. `gc_counts` shows generation 0 at 504 with generation 2
+nearly empty: the backlog, mid-run.
+
+Measured directly, and it is the same on both dialects:
+
+| after | key in the registry |
+| --- | --- |
+| `dispose()` and dropping the reference | **present** |
+| `gc.collect()` | gone |
+
+So the earlier claim here that "SQLite engines form no cycles" was also
+wrong, and is retracted. The key survives on SQLite too. What differs
+is how often an address is reused inside the window: the PostgreSQL
+path in this suite builds an engine per test against an isolated
+database, and the collision landed there. Why it never landed on SQLite
+is **not measured**.
+
+An address collision cannot be forced on demand -- with the collector
+disabled nothing is freed at all, so nothing is reused; measured at
+20000 engines with the registry growing from 6 to 40006 and no
+collision. The reproduction therefore constructs the state a collision
+produces: a live engine whose key is already in the registry while its
+dispatch is empty. On the old logic that fails every time rather than
+one run in twenty.
+
+**The fix** is the postcondition, and it stays whatever the cause.
+`install` decides from `dialect.dispatch.handle_error` -- the list the
+dispatch loop actually reads -- and then checks that the listener is
+there. If it is not, it raises, and the application refuses to start
+rather than running its lifetime without its primary defence. It does
+not retry: a retry would make the symptom go away and take the cause
+with it.
+
+**Reachability, measured rather than reasoned.** The condition needs
+two engines installing in one process, because the key holds the ids of
+both the engine and the function; with only one engine there is no
+earlier key to survive.
+
+| path | engines installing per process | how established |
+| --- | --- | --- |
+| The Dockerfile's CMD: `uvicorn --factory`, no reload, no workers | **1** | ran the lifespan and counted |
+| `uvicorn --reload` | 1 per process; a reload is a new process | uvicorn `basereload.py` calls `get_subprocess` |
+| `uvicorn --workers` / gunicorn | 1 per worker process | uvicorn `multiprocess.py` uses `multiprocessing` |
+| `alembic upgrade head` as the README and compose run it | 1, in its own process | a separate command; no entrypoint script combines them |
+| `create_app` twice in one process | **2** | measured |
+| This test suite | many | measured: registry at 308 mid-run |
+
+So on every shipped path a process builds one engine, and the defect
+was **not reachable there**. It was reachable in this suite, which is
+where it was found, and in any workflow that builds a second engine in
+one process -- a REPL, a script that migrates and then serves, an
+embedding host. Those are not enumerated here and are unmeasured.
+
+Enforced by tests/test_whitelist_only.py::test_install_refuses_when_the_listener_does_not_take,
+::test_install_attaches_when_a_surviving_key_holds_a_reused_address and
+::test_a_registration_key_outlives_the_engine_until_a_cyclic_collection.
 
 ### Two runs of the same tree that disagree are a finding
 

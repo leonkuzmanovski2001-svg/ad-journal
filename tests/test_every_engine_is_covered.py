@@ -112,9 +112,22 @@ def engine_sites(source: str) -> list[tuple[str, int, bool]]:
             continue
 
         chain = enclosing(node)
+        # Functions only, never the module.
+        #
+        # Walking the module scope walks the whole file, so one
+        # `install()` anywhere in it marked every engine in that file as
+        # covered -- including engines built deliberately without one.
+        # Found when a new test in `test_whitelist_only.py` called
+        # `install` and an excused site in the same file silently became
+        # "covered". A sweep that over-reports coverage is a sweep that
+        # cannot report the thing it exists for.
+        functions = [
+            scope for scope in chain
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
         covered = any(
             _installs(inner)
-            for scope in chain
+            for scope in functions
             for inner in ast.walk(scope)
             if isinstance(inner, ast.Call)
         )
@@ -313,6 +326,20 @@ def test_the_scanner_resolves_a_renamed_import() -> None:
         "    return create_engine('sqlite://')\n"
     )
     assert engine_sites(wrapper) == [], engine_sites(wrapper)
+
+    # An install elsewhere in the same file does not cover this one.
+    elsewhere = (
+        "from sqlalchemy import create_engine\n"
+        "from ad_journal.db import sanitise\n"
+        "def covered():\n"
+        "    engine = create_engine('sqlite://')\n"
+        "    sanitise.install(engine)\n"
+        "    return engine\n"
+        "def bare():\n"
+        "    return create_engine('sqlite://')\n"
+    )
+    found = {scope: covered for scope, _line, covered in engine_sites(elsewhere)}
+    assert found == {"covered": True, "bare": False}, found
 
     # And a mention in a comment is not a construction.
     commented = (

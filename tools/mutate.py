@@ -1906,6 +1906,34 @@ MUTANTS: list[Mutant] = [
     # tests/test_contamination_scanner.py::test_the_fixture_does_not_contaminate_the_tree
     # instead, where the phrase is assembled at run time and never
     # written to a tracked file.
+
+    # ══════════════════════════════════════════════════════════════════
+    #  Round eleven: install() checks that it took
+    # ══════════════════════════════════════════════════════════════════
+    M(
+        "install-does-not-check-it-took",
+        "backend/ad_journal/db/sanitise.py",
+        "    if dialect._has_events and _replace in attached:",
+        "    if True:",
+        "install returns without checking the listener it exists to add",
+        ("tests/test_whitelist_only.py",),
+    ),
+    M(
+        "install-trusts-the-registry",
+        "backend/ad_journal/db/sanitise.py",
+        "    listened = _replace not in list(dialect.dispatch.handle_error)",
+        "    listened = not claimed_before",
+        "install decides from event.contains, which answered for a dead engine",
+        ("tests/test_whitelist_only.py",),
+    ),
+    M(
+        "install-report-takes-any-value",
+        "backend/ad_journal/db/sanitise.py",
+        "        assert isinstance(value, (bool, int, tuple)), (",
+        "        assert True or isinstance(value, (bool, int, tuple)), (",
+        "the installation report stops refusing values that could carry a row",
+        ("tests/test_whitelist_only.py",),
+    ),
 ]
 
 
