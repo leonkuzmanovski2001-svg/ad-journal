@@ -220,6 +220,17 @@ UNCOVERED_ON_PURPOSE = {
         "produces the raw driver exception that the whitelist is then "
         "asked to describe, which is this module's whole subject"
     ),
+    "tests/test_statement_clock.py#_journal": (
+        "the same short-lived builder as conftest.py#api, for the tests "
+        "that make two syncs against one application; disposed before the "
+        "application starts, which builds its own engine, listener included"
+    ),
+    "tests/test_statement_clock.py#_sync": (
+        "the same short-lived builder as conftest.py#api: it creates the "
+        "schema and triggers and is disposed before the application "
+        "starts, and the engine the sync request uses is built by the "
+        "application, listener included"
+    ),
     "tests/conftest.py#api": (
         "a short-lived builder that creates the schema and triggers, "
         "then is disposed before the application starts; the engine the "

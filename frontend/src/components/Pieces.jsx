@@ -10,6 +10,14 @@
 import React from "react";
 import { hueFor } from "../format.js";
 
+/* A trade or fill from TWS that the Activity statement has not confirmed
+   yet: in every figure, and marked wherever it is listed. */
+export const Provisional = () => (
+  <span className="prov" title="From TWS. Commission and P&L are not final until the morning sync.">
+    PROVISIONAL
+  </span>
+);
+
 export const Tag = ({ children, tone }) => (
   <span className={`tag ${tone || ""}`}>{children}</span>
 );

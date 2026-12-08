@@ -12,6 +12,7 @@ make that behaviour expensive to change.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -29,12 +30,29 @@ from ad_journal.flex.ingest import (
     rebuild_positions,
 )
 from ad_journal.flex.parser import parse_executions
+from ad_journal.flex.session import expiration_moment, parse_session
+from conftest import make_settings
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 WINDOW = 240
 
-# The fixtures open at 14:30 on 2031-03-04.
-FILL_TIME = datetime(2031, 3, 4, 14, 30, tzinfo=UTC)
+# The fixtures' timestamps are bare wall-clock readings, as Flex writes
+# them, and are read in this zone -- the real conversion, not a UTC
+# pass-through that would hide a missing one. They open at 14:30 on
+# 2031-03-04, which is before that year's switch to daylight time, so
+# 14:30 in New York is 19:30 UTC.
+ZONE = ZoneInfo("America/New_York")
+# Expirations are stamped at the default option session's close plus
+# its tolerance, as the sync stamps them.
+_DEFAULT = make_settings()
+EXPIRES = expiration_moment(
+    parse_session(_DEFAULT.flex_option_session),
+    timedelta(minutes=_DEFAULT.flex_option_session_tolerance_minutes),
+)
+FILL_TIME = datetime(2031, 3, 4, 19, 30, tzinfo=UTC)
+# When the sync received the statement: after every fixture fill and
+# after every intent the tests arm.
+OBSERVED_AT = datetime(2031, 3, 20, 12, 0, tzinfo=UTC)
 ARM_TIME = FILL_TIME - timedelta(minutes=20)
 
 
@@ -66,12 +84,14 @@ def fixture_xml(name: str) -> str:
 
 def run_sync(session: Session, name: str) -> tuple[int, int, int]:
     """The whole pipeline for one statement, as the sync endpoint runs it."""
-    parsed, error = parse_executions(fixture_xml(name))
+    parsed, error = parse_executions(fixture_xml(name), ZONE, EXPIRES)
     assert error.value == "none", error
     created, seen = ingest_executions(session, parsed)
     keys = {(e.account_ref, e.conid) for e in created}
     rebuild_positions(session, keys)
-    sealed, ambiguous = match_and_seal(session, created, window_minutes=WINDOW)
+    sealed, ambiguous = match_and_seal(
+        session, created, window_minutes=WINDOW, observed_at=OBSERVED_AT
+    )
     session.commit()
     return len(created), sealed, ambiguous
 
@@ -162,7 +182,7 @@ def test_a_third_run_still_changes_nothing(sessions) -> None:
 
 def test_a_statement_listing_one_execution_twice_inserts_it_once(sessions) -> None:
     with sessions() as session:
-        parsed, _ = parse_executions(fixture_xml("flex_trades_basic.xml"))
+        parsed, _ = parse_executions(fixture_xml("flex_trades_basic.xml"), ZONE, EXPIRES)
         created, seen = ingest_executions(session, parsed + parsed)
         session.commit()
         assert seen == 8
@@ -217,6 +237,69 @@ def test_an_expiration_closes_the_trade_as_worthless(sessions) -> None:
         assert trade.is_open is False
         assert float(trade.avg_exit_px) == 0.0
         assert float(trade.net_pnl) < 0
+
+
+def test_a_position_opened_on_its_expiry_date_is_one_long_trade(sessions) -> None:
+    """Bought on the expiry date and held to expiry: the shape of every
+    expiring contract in the first real statement. With expirations at
+    midnight this built a SHORT trade opened by the expiration, closing
+    before it opened, whose real opening fill could never seal an intent.
+    """
+    opened_same_day = fixture_xml("flex_trades_expiration.xml").replace(
+        'dateTime="20310310;100000"', 'dateTime="20310314;100000"'
+    )
+    assert 'dateTime="20310314;100000"' in opened_same_day
+    parsed, error = parse_executions(opened_same_day, ZONE, EXPIRES)
+    assert error.value == "none"
+
+    with sessions() as session:
+        make_intent(
+            session,
+            symbol="ZZCHLI",
+            created_at=datetime(2031, 3, 14, 13, 50, tzinfo=UTC),
+            updated_at=datetime(2031, 3, 14, 13, 50, tzinfo=UTC),
+        )
+        created, _ = ingest_executions(session, parsed)
+        rebuild_positions(session, {(e.account_ref, e.conid) for e in created})
+        sealed, _ = match_and_seal(
+            session, created, window_minutes=WINDOW, observed_at=OBSERVED_AT
+        )
+        session.commit()
+
+        trade = session.execute(select(Trade)).scalar_one()
+        assert trade.direction is Direction.LONG
+        assert trade.expired_worthless is True
+        # 10:00 New York in daylight time; the expiration at the 16:15
+        # close plus the 15-minute tolerance, 16:30 New York.
+        assert trade.opened_at.replace(tzinfo=UTC) == datetime(2031, 3, 14, 14, 0, tzinfo=UTC)
+        assert trade.closed_at.replace(tzinfo=UTC) == datetime(2031, 3, 14, 20, 30, tzinfo=UTC)
+        assert trade.held_minutes > 0
+        assert sealed == 1
+
+
+def test_a_fill_at_the_expiration_moment_still_sorts_before_it(sessions) -> None:
+    """16:30 New York is both the last moment a fill is accepted and the
+    moment the expiration is stamped. The fill goes first."""
+    at_the_bell = (
+        fixture_xml("flex_trades_expiration.xml")
+        .replace('dateTime="20310310;100000"', 'dateTime="20310314;163000"')
+        # An id that sorts after the expiration's `EXP-`, so ordering by
+        # id alone would put the expiration first. The fixture's own id
+        # sorts before it, and passed this test without a tie-break.
+        .replace('execID="EXEC-ZZ-0000000010"', 'execID="ZZ-EXEC-0000000010"')
+    )
+    assert 'execID="ZZ-EXEC-0000000010"' in at_the_bell
+    parsed, _ = parse_executions(at_the_bell, ZONE, EXPIRES)
+    assert parsed[0].executed_at == parsed[-1].executed_at
+    assert [e.is_expiration for e in parsed] == [False, True]
+
+    with sessions() as session:
+        created, _ = ingest_executions(session, parsed)
+        rebuild_positions(session, {(e.account_ref, e.conid) for e in created})
+        session.commit()
+        trade = session.execute(select(Trade)).scalar_one()
+        assert trade.direction is Direction.LONG
+        assert trade.expired_worthless is True
 
 
 def test_a_correction_rebuilds_the_trade(sessions) -> None:
@@ -564,7 +647,7 @@ def test_a_statement_carrying_nan_parses_without_poisoning_a_price() -> None:
         'ibCommission="0.00" multiplier="1"/>'
         '</Trades></FlexStatement></FlexStatements></FlexQueryResponse>'
     )
-    executions, _ = parse_executions(document)
+    executions, _ = parse_executions(document, ZONE, EXPIRES)
     for execution in executions:
         assert execution.price is None or execution.price == execution.price
     # And whatever came back is serialisable, which a NaN would not be.

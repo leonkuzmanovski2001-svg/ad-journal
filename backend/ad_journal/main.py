@@ -20,7 +20,17 @@ from contextlib import asynccontextmanager
 
 from ad_journal.api.guard import audit_routes
 from ad_journal.api.limits import BodySizeLimitMiddleware
-from ad_journal.api.routes import auth, health, intents, journal, playbooks, stats, sync, trades
+from ad_journal.api.routes import (
+    auth,
+    health,
+    intents,
+    journal,
+    playbooks,
+    ranges,
+    stats,
+    sync,
+    trades,
+)
 from ad_journal.db.session import create_engine, create_sessionmaker
 from ad_journal.flex.client import FlexClient
 from ad_journal.config import ConfigurationError, Settings, get_settings, validate
@@ -345,6 +355,7 @@ def _build_app(settings: Settings) -> FastAPI:
     app.include_router(trades.router)
     app.include_router(journal.router)
     app.include_router(stats.router)
+    app.include_router(ranges.router)
     app.include_router(sync.router)
 
     _register_static(app, settings)

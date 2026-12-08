@@ -15,6 +15,7 @@ that a well-formed body might have been accepted.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Request, Response
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from ad_journal.db.enums import IntentAuditAction, IntentStatus
 from ad_journal.db.models import AppSettings, Intent, IntentAudit, MarketContext, Playbook
 from ad_journal.errors import ApiError, SealedIntentError
 from ad_journal.security.dependencies import settings_dependency
+from ad_journal.services import ranges
 
 router = GuardedRouter(prefix="/api/intents", tags=["intents"])
 
@@ -124,10 +126,16 @@ async def list_intents(
     return list((await session.execute(query)).scalars().all())
 
 
+def now() -> datetime:
+    """The clock. A function so a test can stand at a chosen instant."""
+    return datetime.now(UTC)
+
+
 @router.post("", response_model=IntentOut, status_code=201)
 async def create_intent(
     body: IntentCreate,
     session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(settings_dependency),
 ) -> Intent:
     if body.playbook_id is not None:
         playbook = await session.get(Playbook, body.playbook_id)
@@ -138,13 +146,23 @@ async def create_intent(
                 409, "playbook_archived", "That playbook has been archived."
             )
 
-    now = datetime.now(UTC)
+    moment = now()
     values = body.model_dump()
 
     # Snapshot the day's context onto the intent, so the sealed record
     # carries the conditions it was formed under without asking for the
     # same two sentences before every trade.
-    context = await session.get(MarketContext, now.date())
+    #
+    # "The day" in DISPLAY_TIMEZONE, the day the journal and the trades
+    # are grouped by. It was the UTC date, which the form agreed with
+    # only because the form read the UTC date too: after midnight in
+    # Berlin, both showed and sealed yesterday's context. Moving one
+    # without the other would have had the form show one day's context
+    # and the intent seal another's.
+    #
+    # Enforced by tests/test_ranges.py::test_an_intent_seals_the_context_of_the_local_day.
+    today = ranges.today_in(ZoneInfo(settings.display_timezone), moment)
+    context = await session.get(MarketContext, today)
     regime = context.regime if context else None
     gamma_note = context.gamma_note if context else None
 
@@ -163,8 +181,8 @@ async def create_intent(
         risk_usd=risk_usd,
         planned_r=_planned_r(body.entry_px, body.stop_px, body.target_px),
         status=IntentStatus.ARMED,
-        created_at=now,
-        updated_at=now,
+        created_at=moment,
+        updated_at=moment,
     )
     session.add(intent)
     await session.commit()

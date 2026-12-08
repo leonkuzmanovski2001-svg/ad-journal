@@ -18,6 +18,10 @@ import pytest
 
 from ad_journal.db.enums import SyncErrorCode
 from ad_journal.flex import parser
+from zoneinfo import ZoneInfo
+
+from test_ingest_and_matching import EXPIRES
+
 from ad_journal.flex.parser import parse_executions, parse_reference_code
 
 # A valid Flex statement whose symbol comes from a declared entity. It
@@ -108,7 +112,7 @@ def test_a_declared_entity_makes_the_statement_malformed() -> None:
     the way every other broker failure is: a code, with no exception
     text anywhere near it.
     """
-    executions, status = parse_executions(ENTITY_DOCUMENT)
+    executions, status = parse_executions(ENTITY_DOCUMENT, ZoneInfo("America/New_York"), EXPIRES)
     assert executions == []
     assert status is SyncErrorCode.MALFORMED_RESPONSE
 
@@ -128,7 +132,7 @@ def test_an_external_entity_never_reaches_a_parsed_value(tmp_path) -> None:
         '<FlexQueryResponse><FlexStatements><FlexStatement accountId="&xxe;">'
         "</FlexStatement></FlexStatements></FlexQueryResponse>"
     )
-    executions, status = parse_executions(document)
+    executions, status = parse_executions(document, ZoneInfo("America/New_York"), EXPIRES)
     assert executions == []
     assert status is SyncErrorCode.MALFORMED_RESPONSE
 
@@ -138,6 +142,6 @@ def test_an_ordinary_statement_still_parses() -> None:
     from pathlib import Path
 
     fixture = Path(__file__).resolve().parent.parent / "fixtures" / "flex_trades_basic.xml"
-    executions, status = parse_executions(fixture.read_text(encoding="utf-8"))
+    executions, status = parse_executions(fixture.read_text(encoding="utf-8"), ZoneInfo("America/New_York"), EXPIRES)
     assert status is SyncErrorCode.NONE
     assert executions, "the fixture parsed to nothing"

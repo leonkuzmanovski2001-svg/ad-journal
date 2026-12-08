@@ -187,6 +187,15 @@ UNVERIFIED_ROWS = {
     "Constant-time comparison of the sync secret",
     "The container image build",
     "Content security policy enforced by a browser",
+    # The interface half of the time range. Checked by hand, once; no
+    # browser runs in this suite.
+    "The range selector, its empty states and the calendar in a browser",
+    # The drawing half of the P&L calendar: contrast as rendered, the
+    # narrow-layout fallback, the click-through. Its arithmetic and the
+    # contrast of the palette are tested; the page itself is not.
+    "The P&L calendar in a browser",
+    "Following the range, opening the trades, the trade list by day, and the journal's day, in a browser",
+    "The desktop window",
     "The hash-pinned install the image performs",
 }
 

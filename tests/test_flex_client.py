@@ -36,6 +36,7 @@ def _settings(**overrides):
         "ibkr_flex_token": SecretStr(TOKEN),
         "ibkr_flex_query_id": SecretStr(QUERY_ID),
         "ibkr_flex_base_url": BASE,
+        "flex_statement_timezone": "America/New_York",
         "flex_backoff_max_seconds": 3,
         "flex_request_timeout_seconds": 2,
     }
@@ -424,3 +425,155 @@ async def test_the_token_is_never_in_a_url_on_either_leg() -> None:
         assert "?" not in url, f"the request carried a query string at all: {url}"
         body = call.request.content.decode()
         assert TOKEN in body, "the token was not in the body either"
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Resuming a request that timed out
+# ══════════════════════════════════════════════════════════════════════
+#
+# A fresh full-year statement has taken over five minutes to generate.
+# A fetch that gives up keeps the reference code it was given and the
+# next fetch within RESUME_WINDOW polls that instead of asking again --
+# a new request would be answered with the old request's statement as a
+# cached copy, which the clock check refuses.
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+from urllib.parse import parse_qs  # noqa: E402
+
+from ad_journal.flex.client import RESUME_WINDOW  # noqa: E402
+
+# Hostile by default, and distinctive enough that finding it anywhere is
+# unambiguous.
+REFERENCE = "ZZ-REF-[\"%s\\]-ü-DISTINCTIVE"
+T0 = datetime(2031, 3, 4, 22, 0, tzinfo=UTC)
+
+
+class _Broker:
+    """IBKR as observed: not ready until told otherwise, then the
+    statement. Records every request it sees."""
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path.endswith("/SendRequest"):
+            text = fixture("flex_send_request_success.xml").replace(
+                "ZZ-REF-0000000001", REFERENCE
+            )
+            return httpx.Response(200, text=text)
+        if not self.ready:
+            return httpx.Response(200, text=fixture("flex_statement_not_ready.xml"))
+        return httpx.Response(200, text=fixture("flex_trades_basic.xml"))
+
+    def steps(self) -> list[str]:
+        return [r.url.path.rsplit("/", 1)[-1] for r in self.requests]
+
+
+def _resumable_client(broker: _Broker, now: list[datetime]) -> FlexClient:
+    return FlexClient(
+        _settings(flex_backoff_max_seconds=1),
+        transport=httpx.MockTransport(broker),
+        clock=lambda: now[0],
+    )
+
+
+async def test_a_timed_out_request_is_resumed_not_resent() -> None:
+    broker, now = _Broker(), [T0]
+    client = _resumable_client(broker, now)
+
+    first = await client.fetch(run_id=7)
+    assert first.error_code is SyncErrorCode.TIMEOUT
+    assert first.requested_at == T0
+    assert broker.steps().count("SendRequest") == 1
+
+    broker.ready = True
+    now[0] = T0 + timedelta(minutes=10)
+    second = await client.fetch(run_id=8)
+
+    assert second.ok
+    # No second SendRequest: the earlier one was resumed.
+    assert broker.steps().count("SendRequest") == 1
+    assert second.resumed_from_run_id == 7
+    # The bracket is measured from the request the statement answers.
+    assert second.requested_at == T0
+    assert second.received_at == T0 + timedelta(minutes=10)
+
+
+async def test_a_resume_after_the_window_sends_a_new_request() -> None:
+    broker, now = _Broker(), [T0]
+    client = _resumable_client(broker, now)
+    await client.fetch(run_id=7)
+
+    broker.ready = True
+    now[0] = T0 + RESUME_WINDOW + timedelta(seconds=1)
+    second = await client.fetch(run_id=8)
+
+    assert broker.steps().count("SendRequest") == 2
+    assert second.resumed_from_run_id is None
+    assert second.requested_at == now[0]
+
+
+async def test_a_resume_is_used_once() -> None:
+    broker, now = _Broker(), [T0]
+    client = _resumable_client(broker, now)
+    await client.fetch(run_id=7)
+    broker.ready = True
+    now[0] = T0 + timedelta(minutes=5)
+    await client.fetch(run_id=8)
+    now[0] = T0 + timedelta(minutes=6)
+    third = await client.fetch(run_id=9)
+
+    assert broker.steps().count("SendRequest") == 2
+    assert third.resumed_from_run_id is None
+
+
+async def test_a_resume_that_times_out_again_stays_with_the_first_run() -> None:
+    broker, now = _Broker(), [T0]
+    client = _resumable_client(broker, now)
+    await client.fetch(run_id=7)
+    now[0] = T0 + timedelta(minutes=5)
+    again = await client.fetch(run_id=8)
+    assert again.error_code is SyncErrorCode.TIMEOUT
+    broker.ready = True
+    now[0] = T0 + timedelta(minutes=10)
+    third = await client.fetch(run_id=9)
+
+    assert broker.steps().count("SendRequest") == 1
+    assert third.resumed_from_run_id == 7
+    assert third.requested_at == T0
+
+
+async def test_the_reference_code_is_handled_like_the_token(caplog) -> None:
+    """Every place the token is kept out of, the reference code is too:
+    URLs, logs, reprs, results. It appears in request bodies and nowhere
+    else."""
+    import logging
+
+    broker, now = _Broker(), [T0]
+    client = _resumable_client(broker, now)
+    with caplog.at_level(logging.DEBUG):
+        first = await client.fetch(run_id=7)
+        broker.ready = True
+        now[0] = T0 + timedelta(minutes=10)
+        second = await client.fetch(run_id=8)
+    assert second.ok
+
+    gets = [r for r in broker.requests if r.url.path.endswith("/GetStatement")]
+    assert gets
+    for request in broker.requests:
+        assert REFERENCE not in str(request.url)
+        assert "ZZ-REF" not in str(request.url)
+    for request in gets:
+        assert parse_qs(request.content.decode())["q"] == [REFERENCE]
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    rendered = " ".join(
+        [repr(client), repr(first), repr(second), str(first.__dict__.keys())]
+    )
+    for text in (logged, rendered):
+        assert REFERENCE not in text
+        assert "ZZ-REF" not in text
+    # The pending request is gone once collected.
+    assert "resumable=False" in repr(client)

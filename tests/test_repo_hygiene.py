@@ -383,7 +383,7 @@ PIN_RE = re.compile(r"^[A-Za-z0-9._-]+(\[[a-z0-9,._-]+\])?==[0-9][^;]*$")
 
 # A dependency on this project's own extras, which carries no version by
 # construction.
-SELF_REFERENCES = {"ad-journal[postgres]"}
+SELF_REFERENCES = {"ad-journal[postgres,desktop]"}
 
 
 def _declared_dependencies() -> list[tuple[str, str]]:

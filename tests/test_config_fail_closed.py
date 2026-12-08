@@ -133,7 +133,6 @@ def test_timezone_defaults_to_utc() -> None:
         ("intent_match_window_minutes", 0, "INTENT_MATCH_WINDOW_MINUTES"),
         ("flex_backoff_max_seconds", 0, "FLEX_BACKOFF_MAX_SECONDS"),
         ("flex_backoff_max_seconds", 10_000, "FLEX_BACKOFF_MAX_SECONDS"),
-        ("flex_backfill_days", 0, "FLEX_BACKFILL_DAYS"),
     ],
 )
 def test_out_of_range_values_refuse_to_start(field, value, expected) -> None:

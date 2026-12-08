@@ -331,6 +331,97 @@ def test_the_absent_reader_reports_one_that_should_be_there() -> None:
 CONSTRAINTS = REPO / "requirements.constraints.txt"
 
 
+DESKTOP_LOCK = REPO / "requirements.desktop.lock"
+
+
+def _desktop_locked() -> dict[str, str]:
+    assert DESKTOP_LOCK.is_file(), "requirements.desktop.lock does not exist; run tools/lock.py"
+    return {
+        name.lower().replace("_", "-"): version
+        for name, version in PIN.findall(DESKTOP_LOCK.read_text(encoding="utf-8"))
+    }
+
+
+def _desktop_direct() -> dict[str, str]:
+    data = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    found = {}
+    for requirement in data["project"]["optional-dependencies"]["desktop"]:
+        match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([^\s;]+)", requirement)
+        assert match, f"a desktop dependency is not pinned: {requirement}"
+        found[match.group(1).lower().replace("_", "-")] = match.group(3)
+    return found
+
+
+def test_the_desktop_extra_is_locked() -> None:
+    """Every desktop dependency, at its pyproject version, with hashes,
+    and its transitive ones too -- not only the names pyproject gives."""
+    locked = _desktop_locked()
+    text = DESKTOP_LOCK.read_text(encoding="utf-8")
+    for name, version in _desktop_direct().items():
+        assert locked.get(name) == version, f"{name}: pyproject {version}, lock {locked.get(name)}"
+    assert "ib-async" in locked
+    # ib_async's own dependencies, which pyproject does not name.
+    assert {"aeventkit", "nest-asyncio"} <= set(locked)
+    assert len(locked) > len(_desktop_direct())
+    blocks = [b for b in re.split(r"\n(?=[A-Za-z0-9])", text) if "==" in b and not b.startswith("#")]
+    assert blocks and all("--hash=sha256:" in b for b in blocks), "a desktop package has no hash"
+    # Nothing the runtime lock carries is locked a second time here.
+    assert not set(locked) & set(_locked())
+
+
+def test_the_installed_desktop_versions_match_its_lock() -> None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    wrong = []
+    for name, pinned in _desktop_locked().items():
+        try:
+            installed = version(name)
+        except PackageNotFoundError:
+            wrong.append(f"{name}: locked {pinned}, not installed")
+            continue
+        if installed != pinned:
+            wrong.append(f"{name}: locked {pinned}, installed {installed}")
+    assert not wrong, wrong
+
+
+def test_the_generator_resolves_the_desktop_extra_against_the_runtime_pins() -> None:
+    """Locking the extra never moves a runtime package, and a resolution
+    that would is refused rather than written."""
+    tool = _lock_tool()
+    asked: list[list[str]] = []
+    runtime = {"anyio": ("4.15.1", {"0" * 64}), "uvloop": ("0.22.1", {"1" * 64})}
+
+    def fake_resolve(requirements, *, platforms=()):
+        asked.append(list(requirements))
+        return {
+            "install": [
+                {
+                    "metadata": {"name": name, "version": version},
+                    "download_info": {"archive_info": {"hashes": {"sha256": "2" * 64}}},
+                }
+                for name, version in (
+                    ("anyio", drift[0]),
+                    *[(d.split("==")[0], d.split("==")[1]) for d in tool.desktop_requirements()],
+                )
+            ]
+        }
+
+    original = tool.resolve
+    tool.resolve = fake_resolve
+    try:
+        drift = ["4.15.1"]
+        found = tool.desktop_entries(runtime)
+        assert "anyio==4.15.1" in asked[0]
+        # Linux-only: nothing to install on the desktop.
+        assert not any(r.startswith("uvloop") for r in asked[0])
+        assert "anyio" not in found and "ib-async" in found
+        drift = ["4.16.0"]
+        with pytest.raises(SystemExit):
+            tool.desktop_entries(runtime)
+    finally:
+        tool.resolve = original
+
+
 def _constraint_pins() -> dict[str, str]:
     pins = {}
     for line in CONSTRAINTS.read_text(encoding="utf-8").splitlines():
@@ -418,6 +509,8 @@ def test_the_constraints_file_matches_the_lock() -> None:
     version assertion in this module decay.
     """
     locked = {name.lower(): version for name, version in _locked().items()}
+    # The desktop extra's lock, written by the same pass, is in it too.
+    locked.update(_desktop_locked())
     pinned = _constraint_pins()
 
     assert pinned, "the constraints file has no pins at all"

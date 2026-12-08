@@ -14,10 +14,10 @@ about a trading session rather than about an instant.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -75,6 +75,26 @@ async def closed_trades(
     if until is not None:
         query = query.where(Trade.closed_at <= until)
     return list((await session.execute(query)).scalars().all())
+
+
+def trade_moment():
+    """The instant that places a trade on a day: closed, else opened.
+
+    The same rule `daily` and `summary` apply in Python, as SQL, so a
+    list filtered by it agrees with the calendar beside it.
+    """
+    return func.coalesce(Trade.closed_at, Trade.opened_at)
+
+
+def within(query, column, since: datetime | None, until: datetime | None):
+    """Both bounds inclusive, either absent."""
+    since = _as_utc(since)
+    until = _as_utc(until)
+    if since is not None:
+        query = query.where(column >= since)
+    if until is not None:
+        query = query.where(column <= until)
+    return query
 
 
 def _net(trade: Trade) -> float:
@@ -143,6 +163,43 @@ def summary(trades: list[Trade], tz: ZoneInfo) -> dict:
     }
 
 
+QUADRANTS = ("accept", "repeat", "fix", "lucky")
+
+
+def quadrant(trade: Trade) -> str | None:
+    """Which cell of the process-against-outcome matrix a trade is in.
+
+    One definition, used by the matrix and by the trades list it opens,
+    so a quadrant and the trades listed under it cannot disagree
+    (tests/test_drilldown.py::test_each_panel_opens_exactly_the_trades_it_counted).
+    """
+    grade = _grade(trade)
+    if grade is None:
+        return None
+    followed = grade in PLAN_GRADES
+    made_money = _net(trade) > 0
+    if followed:
+        return "repeat" if made_money else "accept"
+    return "lucky" if made_money else "fix"
+
+
+def opened_hour(trade: Trade, tz: ZoneInfo) -> int:
+    """The hour, in the display zone, the position was opened."""
+    return trade.opened_at.astimezone(tz).hour
+
+
+def source(trade: Trade) -> str | None:
+    """"signal" or "discretionary"; None for a trade with no intent."""
+    if trade.intent is None:
+        return None
+    return "signal" if trade.intent.external_signal_ref else "discretionary"
+
+
+def local_day(trade: Trade, tz: ZoneInfo) -> date:
+    """The day a trade is placed on: when it closed, else when it opened."""
+    return (trade.closed_at or trade.opened_at).astimezone(tz).date()
+
+
 def matrix(trades: list[Trade]) -> dict:
     """Process against outcome.
 
@@ -157,19 +214,9 @@ def matrix(trades: list[Trade]) -> dict:
         "lucky": [],
     }
     for trade in trades:
-        grade = _grade(trade)
-        if grade is None:
-            continue
-        followed = grade in PLAN_GRADES
-        made_money = _net(trade) > 0
-        if followed and made_money:
-            buckets["repeat"].append(trade)
-        elif followed:
-            buckets["accept"].append(trade)
-        elif made_money:
-            buckets["lucky"].append(trade)
-        else:
-            buckets["fix"].append(trade)
+        key = quadrant(trade)
+        if key is not None:
+            buckets[key].append(trade)
 
     return {
         key: {
@@ -278,7 +325,7 @@ def by_hour(trades: list[Trade], tz: ZoneInfo) -> list[dict]:
     """Profit by the hour the position was opened, in the display zone."""
     grouped: dict[int, list[Trade]] = defaultdict(list)
     for trade in trades:
-        grouped[trade.opened_at.astimezone(tz).hour].append(trade)
+        grouped[opened_hour(trade, tz)].append(trade)
 
     return [
         {
@@ -297,12 +344,8 @@ def signal_split(trades: list[Trade]) -> dict:
     A reference being present is what "came from the feed" means. No
     system is named anywhere.
     """
-    from_signal = [
-        t for t in trades if t.intent is not None and t.intent.external_signal_ref
-    ]
-    discretionary = [
-        t for t in trades if t.intent is not None and not t.intent.external_signal_ref
-    ]
+    from_signal = [t for t in trades if source(t) == "signal"]
+    discretionary = [t for t in trades if source(t) == "discretionary"]
     return {
         "from_signal_count": len(from_signal),
         "from_signal_expectancy_r": round(_expectancy(from_signal) or 0.0, 2),
@@ -316,8 +359,7 @@ def signal_split(trades: list[Trade]) -> dict:
 def daily(trades: list[Trade], tz: ZoneInfo) -> list[dict]:
     grouped: dict[date, list[Trade]] = defaultdict(list)
     for trade in trades:
-        moment = trade.closed_at or trade.opened_at
-        grouped[moment.astimezone(tz).date()].append(trade)
+        grouped[local_day(trade, tz)].append(trade)
 
     return [
         {
@@ -327,6 +369,174 @@ def daily(trades: list[Trade], tz: ZoneInfo) -> list[dict]:
         }
         for day in sorted(grouped)
     ]
+
+
+def day_groups(trades: list[Trade], tz: ZoneInfo) -> list[dict]:
+    """The trades list's day headers, newest first.
+
+    Over every trade the caller passes -- the whole filtered set, not a
+    page of it -- so a day cut by the page still shows its whole day.
+    A win is a trade that made money, as in `summary`. R is the sum over
+    the day's trades that have one; a trade with no intent has no stop
+    and so no R, and `r_count` says how many were summed.
+    """
+    grouped: dict[date, list[Trade]] = defaultdict(list)
+    for trade in trades:
+        grouped[local_day(trade, tz)].append(trade)
+
+    rows = []
+    for day in sorted(grouped, reverse=True):
+        members = grouped[day]
+        rs = [r for r in (_r(t) for t in members) if r is not None]
+        rows.append(
+            {
+                "day": day,
+                "net_pnl": round(sum(_net(t) for t in members), 2),
+                "trade_count": len(members),
+                "win_rate": sum(1 for t in members if _net(t) > 0) / len(members),
+                "r_total": round(sum(rs), 2) if rs else None,
+                "r_count": len(rs),
+            }
+        )
+    return rows
+
+
+def day_overview(days: list[dict]) -> dict:
+    """Best, worst and average day, and how many were green and red.
+
+    The average is over days that traded: a day with nothing closed is
+    not a flat day, the same rule the calendar draws by.
+    """
+    if not days:
+        return {"days": 0, "best": None, "worst": None, "average": None,
+                "green": 0, "red": 0, "flat": 0}
+    best = max(days, key=lambda d: (d["net_pnl"], d["day"]))
+    worst = min(days, key=lambda d: (d["net_pnl"], d["day"]))
+    return {
+        "days": len(days),
+        "best": {"day": best["day"], "net_pnl": best["net_pnl"]},
+        "worst": {"day": worst["day"], "net_pnl": worst["net_pnl"]},
+        "average": round(sum(d["net_pnl"] for d in days) / len(days), 2),
+        "green": sum(1 for d in days if d["net_pnl"] > 0),
+        "red": sum(1 for d in days if d["net_pnl"] < 0),
+        "flat": sum(1 for d in days if d["net_pnl"] == 0),
+    }
+
+
+def month_calendar(
+    trades: list[Trade],
+    tz: ZoneInfo,
+    month: date,
+    first: date | None,
+    last: date | None,
+) -> dict:
+    """One month of the P&L calendar, laid out in Monday-first weeks.
+
+    Built from `daily`, so a day here is the day the rest of the
+    application puts the trade on. `first` and `last` are the local days
+    the range covers (None for unbounded); a day outside them, or
+    outside the month, is drawn but carries no figures, and counts in no
+    total. Every total is the sum of the days drawn under it:
+    tests/test_calendar.py::test_week_and_month_totals_are_the_sum_of_their_days.
+
+    A day with no trades has `net_pnl` None -- "nothing happened" -- and
+    never 0, which is a day that traded and broke even.
+
+    Weekends are left out of the drawing unless one in this month holds
+    a trade, which a display zone far from the exchange can produce:
+    hiding it would hide money the totals include.
+    tests/test_calendar.py::test_a_weekend_with_trades_is_shown_rather_than_hidden.
+    """
+    month = month.replace(day=1)
+    following = (month + timedelta(days=32)).replace(day=1)
+    return _calendar_block(
+        trades, tz, month, following - timedelta(days=1), first, last, kind="month"
+    )
+
+
+def week_calendar(
+    trades: list[Trade],
+    tz: ZoneInfo,
+    day: date,
+    first: date | None,
+    last: date | None,
+) -> dict:
+    """The Monday-to-Sunday week containing `day`, by the month's rules.
+
+    What the calendar draws for a Day or a Week range. The week may
+    straddle two months; it is one block either way, and every day of
+    it counts as "in" the block
+    (tests/test_calendar.py::test_a_week_across_two_months_is_one_block).
+    """
+    monday = day - timedelta(days=day.weekday())
+    return _calendar_block(
+        trades, tz, monday, monday + timedelta(days=6), first, last, kind="week"
+    )
+
+
+def months_between(first: date, last: date) -> list[date]:
+    """The first day of every month from `first`'s to `last`'s, newest first."""
+    months = []
+    month = last.replace(day=1)
+    floor = first.replace(day=1)
+    while month >= floor:
+        months.append(month)
+        month = (month - timedelta(days=1)).replace(day=1)
+    return months
+
+
+def _calendar_block(
+    trades: list[Trade],
+    tz: ZoneInfo,
+    start: date,
+    end: date,
+    first: date | None,
+    last: date | None,
+    *,
+    kind: str,
+) -> dict:
+    by_day = {row["day"]: row for row in daily(trades, tz)}
+
+    def total(days: list[dict]) -> dict:
+        counted = [d for d in days if d["net_pnl"] is not None]
+        return {
+            "net_pnl": round(sum(d["net_pnl"] for d in counted), 2),
+            "trade_count": sum(d["trade_count"] for d in counted),
+        }
+
+    weeks = []
+    monday = start - timedelta(days=start.weekday())
+    while monday <= end:
+        days = []
+        for offset in range(7):
+            day = monday + timedelta(days=offset)
+            in_month = start <= day <= end
+            in_range = (first is None or day >= first) and (last is None or day <= last)
+            row = by_day.get(day) if in_month and in_range else None
+            days.append(
+                {
+                    "day": day,
+                    "in_month": in_month,
+                    "in_range": in_range,
+                    "net_pnl": row["net_pnl"] if row else None,
+                    "trade_count": row["trade_count"] if row else 0,
+                }
+            )
+        weeks.append({"start": monday, "days": days, **total(days)})
+        monday += timedelta(days=7)
+
+    drawn = [d for week in weeks for d in week["days"]]
+    return {
+        "kind": kind,
+        "month": start.replace(day=1),
+        "start": start,
+        "end": end,
+        "weeks": weeks,
+        "show_weekends": any(
+            d["net_pnl"] is not None and d["day"].weekday() >= 5 for d in drawn
+        ),
+        **total(drawn),
+    }
 
 
 async def trades_without_intent_on(

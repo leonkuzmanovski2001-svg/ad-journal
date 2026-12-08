@@ -93,15 +93,27 @@ export const api = {
   saveMarketContext: (day, body) => put(`/api/market-context/${day}`, body),
 
   syncStatus: () => get("/api/sync/status"),
+  execIdSeen: () => post("/api/sync/exec-ids/seen"),
 
+  range: (params) => get(`/api/range${query(params)}`),
+
+  // Every statistic takes the same `since` and `until` as the trades
+  // list and the journal, so one resolved range filters every view.
   stats: {
     summary: (params) => get(`/api/stats/summary${query(params)}`),
-    matrix: () => get("/api/stats/matrix"),
-    daily: () => get("/api/stats/daily"),
-    mistakeCost: () => get("/api/stats/mistake-cost"),
-    byPlaybook: () => get("/api/stats/by-playbook"),
-    byEmotion: () => get("/api/stats/by-emotion"),
-    byHour: () => get("/api/stats/by-hour"),
-    signalSplit: () => get("/api/stats/signal-split"),
+    matrix: (params) => get(`/api/stats/matrix${query(params)}`),
+    daily: (params) => get(`/api/stats/daily${query(params)}`),
+    calendar: (params) => get(`/api/stats/calendar${query(params)}`),
+    calendarMonths: (params) => get(`/api/stats/calendar/months${query(params)}`),
+    mistakeCost: (params) => get(`/api/stats/mistake-cost${query(params)}`),
+    byPlaybook: (params) => get(`/api/stats/by-playbook${query(params)}`),
+    byEmotion: (params) => get(`/api/stats/by-emotion${query(params)}`),
+    byHour: (params) => get(`/api/stats/by-hour${query(params)}`),
+    signalSplit: (params) => get(`/api/stats/signal-split${query(params)}`),
   },
 };
+
+/* The bounds a resolved range hands to every endpoint. All time has
+   neither, and `query` drops a null rather than sending it. */
+export const bounds = (range) =>
+  range ? { since: range.since, until: range.until } : {};

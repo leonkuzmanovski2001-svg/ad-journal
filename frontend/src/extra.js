@@ -75,6 +75,110 @@ html,body{margin:0; padding:0; background:${T.v.void}; overflow-x:hidden}
 .hue:hover{transform:scale(1.12)}
 .hue.on{box-shadow:0 0 0 2px var(--panel), 0 0 0 4px var(--bone)}
 
+/* ── P&L calendar ──────────────────────────────────────────────────── */
+/* Text on a coloured day is always var(--bone): the wash is capped so
+   that it clears 4.5:1 in every theme (see PnlCalendar). Blank days use
+   var(--dim), which clears it on a panel everywhere; var(--dimmer) does
+   not, so nothing here uses it for text. */
+.plc-head{display:flex; align-items:center; justify-content:space-between; gap:12px;
+  flex-wrap:wrap; margin-bottom:12px}
+.plc-month{font-family:var(--display); font-size:15px; font-weight:600; min-width:0;
+  letter-spacing:-.2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.plc-block + .plc-block{margin-top:22px; padding-top:18px; border-top:1px solid var(--line)}
+.plc-scroll{max-height:760px; overflow-y:auto; padding-right:6px}
+.plc-cell.pick{box-shadow:inset 0 0 0 2px var(--accent)}
+.plc-note-top{margin:0 0 10px}
+.plc-sum{display:flex; align-items:baseline; gap:9px}
+.plc-total{font-family:var(--display); font-size:24px; font-weight:700; letter-spacing:-.8px;
+  line-height:1; font-variant-numeric:tabular-nums}
+.plc-total.pos{color:var(--win)} .plc-total.neg{color:var(--loss)}
+.plc-total-n{font-size:12px; color:var(--dim)}
+.plc-grid{display:grid; gap:3px}
+.plc-dow{font-size:11px; color:var(--dim); padding:0 2px 2px; overflow:hidden; white-space:nowrap}
+.plc-cell{min-height:56px; min-width:0; display:flex; flex-direction:column; align-items:stretch;
+  gap:1px; padding:5px 6px; border:1px solid var(--line); border-radius:3px; background:none;
+  color:var(--dim); text-align:left; font:inherit; line-height:1.25; overflow:hidden}
+.plc-cell.out{visibility:hidden}
+.plc-cell.off{border-style:dashed}
+.plc-cell.live{color:var(--bone); border-color:transparent; cursor:pointer}
+.plc-cell.live:hover{outline:1.5px solid var(--bone); outline-offset:-1px}
+.plc-cell.even{background:var(--panel2); border-color:var(--line2)}
+.plc-wk{border-left:2px solid var(--line2)}
+.plc-wk.has{color:var(--bone)}
+.plc-d{font-size:11px}
+.plc-fit{display:block; overflow:hidden; white-space:nowrap}
+.plc-v{margin-top:auto; font-size:12.5px; font-weight:600}
+.plc-c{font-size:11px}
+.plc.compact .plc-fit{visibility:hidden}
+.plc.compact .plc-cell{min-height:40px; padding:3px 4px}
+.plc-note{font-size:11.5px; color:var(--dim); margin-top:10px}
+
+/* ── what opens the trades ─────────────────────────────────────────── */
+/* Rows and sides that were plain text become buttons, styled to look as
+   they did, with the panel2 hover the tables already use. */
+.pb-link, .cost-link, .ab-link{width:100%; background:none; border:none; border-bottom:1px solid var(--line);
+  color:inherit; font:inherit; text-align:left; cursor:pointer; border-radius:0}
+.pb-link:last-child, .cost-link:last-child{border-bottom:none}
+.pb-link:hover, .cost-link:hover, .ab-link:hover{background:var(--panel2)}
+.ab-link{border:none; border-radius:4px}
+.mx-cell:disabled{cursor:default; filter:none}
+.drill{display:inline-flex; align-items:center; gap:6px}
+
+/* ── trades, by day ────────────────────────────────────────────────── */
+.tbl tbody tr.tday{cursor:default; background:var(--panel2)}
+.tbl tbody tr.tday:hover{background:var(--panel2)}
+.tbl tbody tr.tday td{padding:9px 14px; border-bottom:1px solid var(--line2)}
+.tday-row{display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 18px; font-size:12px; color:var(--dim)}
+.tday-date{font-family:var(--display); font-size:13.5px; font-weight:600; color:var(--bone); min-width:9em}
+.tday-net{font-weight:600}
+.overview{display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px 24px}
+.overview b{display:block; font-size:17px; font-weight:600; color:var(--bone)}
+.overview span{font-size:11.5px; color:var(--dim)}
+.more{display:flex; justify-content:center; padding:12px; border-top:1px solid var(--line)}
+
+/* ── journal day picker ────────────────────────────────────────────── */
+.daypick{display:flex; align-items:center; gap:6px}
+.daypick .inp{width:auto; padding:5px 8px}
+.daypick .icon-btn:disabled{opacity:.35; cursor:default}
+.daypick .icon-btn:disabled:hover{color:var(--dim); border-color:var(--line2)}
+.day-row.link{width:100%; background:none; border:none; border-bottom:1px solid var(--line);
+  color:inherit; font:inherit; text-align:left; cursor:pointer}
+.day-row.link:hover{background:var(--panel2)}
+.day-row.link.on{background:var(--panel2); box-shadow:inset 2px 0 0 var(--accent)}
+
+/* ── desktop sync ──────────────────────────────────────────────────── */
+.sync-btn{margin-top:10px; width:100%; display:flex; align-items:center; justify-content:center; gap:6px;
+  background:var(--panel2); border:1px solid var(--line2); color:var(--bone); padding:7px 8px;
+  border-radius:4px; font-size:12px}
+.sync-btn:hover{border-color:var(--dim)}
+.sync-btn:disabled{opacity:.6; cursor:default}
+.sync-msg{display:flex; align-items:flex-start; gap:10px; font-size:12.5px; line-height:1.5;
+  color:var(--bone); background:var(--panel); border:1px solid var(--line2); border-left:3px solid var(--accent);
+  padding:11px 13px; border-radius:4px; margin-bottom:14px}
+.sync-msg.bad{border-left-color:var(--loss)}
+.sync-msg.good{border-left-color:var(--win)}
+.sync-msg p{margin:0}
+.sync-msg p + p{margin-top:6px; color:var(--dim)}
+.sync-msg .icon-btn{margin-left:auto; flex-shrink:0}
+.sync-msg.warn{border-left-color:var(--warn)}
+.sync-last{margin-top:6px; width:100%; background:none; border:none; color:var(--dim);
+  font-size:11px; text-decoration:underline; text-underline-offset:2px; cursor:pointer; padding:2px}
+.sync-last:hover{color:var(--bone)}
+.sync-last:disabled{opacity:.6; cursor:default}
+.sr-body{flex:1; min-width:0}
+.sr-body .sr-title{font-weight:600}
+.sync-msg .sr-body p + p.sr-at{margin-top:2px; font-size:11px; color:var(--dimmer)}
+.sr-block{margin-top:12px}
+.sr-block h4{margin:0 0 5px; font-size:10.5px; letter-spacing:.8px; text-transform:uppercase; color:var(--dim)}
+.sr-lines, .sr-undone{margin:0; padding:0 0 0 16px}
+.sr-lines li, .sr-undone li{margin:3px 0}
+.sr-lines li.sr-bad, .sr-undone li.sr-bad strong{color:var(--loss)}
+.sr-lines li.sr-warn, .sr-undone li.sr-warn strong{color:var(--warn)}
+.sync-msg .sr-undone p{margin:0; color:var(--bone)}
+.sync-msg .sr-undone p.sr-todo{margin-top:2px; color:var(--dim)}
+.sr-items{margin:3px 0 0; padding:0 0 0 14px; font-size:11.5px; color:var(--dim)}
+.sr-fold summary{cursor:pointer; font-size:11.5px; color:var(--dim); margin-top:2px}
+
 /* ── misc ──────────────────────────────────────────────────────────── */
 .ta{width:100%; min-height:96px; resize:vertical; background:var(--panel2);
   border:1px solid var(--line2); color:var(--bone); padding:10px 12px; border-radius:4px;
@@ -93,6 +197,16 @@ html,body{margin:0; padding:0; background:${T.v.void}; overflow-x:hidden}
 .attention{color:var(--warn); font-size:11px; display:inline-flex; align-items:center; gap:4px}
 .no-intent{color:var(--dimmer); font-style:italic; font-size:12px}
 .sync-t.err{color:var(--loss)}
+.check-line{font-size:11px; line-height:1.4; color:var(--dimmer); margin-top:8px}
+.check-line.final{color:var(--dim)}
+/* ── provisional trades, from TWS (flex/provisional.py) ─────────────── */
+.prov{display:inline-block; margin-left:6px; font-size:9.5px; letter-spacing:.7px; font-weight:600;
+  padding:1px 6px; border-radius:999px; border:1px solid var(--loss); color:var(--loss); vertical-align:middle}
+.nf{color:var(--dimmer); margin-left:2px}
+.prov-note{font-size:12px; color:var(--dim); padding:10px 14px; margin-bottom:12px;
+  border:1px dashed var(--line); border-radius:8px; line-height:1.5}
+.prov-note .prov{margin:0 6px 0 0}
+.sync-flag{font-size:11px; line-height:1.4; color:var(--loss); margin-top:6px}
 `;
 
 export default makeExtraCSS;

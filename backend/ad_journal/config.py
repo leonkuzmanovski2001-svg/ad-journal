@@ -124,9 +124,34 @@ class Settings(BaseSettings):
     ibkr_flex_base_url: str = (
         "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
     )
+    # The zone the statement's bare `YYYYMMDD;HHMMSS` timestamps are in.
+    # The statement does not say: no attribute anywhere in it names a
+    # zone. No default, because a wrong-but-plausible default is how a
+    # year of fills ends up silently four hours out. Verified on every
+    # sync against `whenGenerated`; see ad_journal.flex.clock.
+    flex_statement_timezone: str = ""
     flex_backoff_max_seconds: int = 90
     flex_request_timeout_seconds: int = 30
-    flex_backfill_days: int = 90
+
+    # When this account's option fills can happen: a zone and a window,
+    # `<IANA zone> HH:MM-HH:MM`. US-listed equity options by default.
+    # A second check on FLEX_STATEMENT_TIMEZONE that a cached statement
+    # cannot defeat; see ad_journal.flex.session. Specific to how this
+    # account trades, and to be revisited for a different one.
+    flex_option_session: str = "America/New_York 09:30-16:15"
+    # Where the most recently fetched statement is kept, overwritten by
+    # each fetch, so a parser change can be replayed without asking
+    # IBKR for another. Empty keeps nothing. See README.
+    flex_statement_archive: str = "./data/last_statement.xml"
+    flex_option_session_tolerance_minutes: int = 15
+
+    # ── The execution-ID measurement ──────────────────────────────────
+    # Fills the desktop app captured from TWS, and the verdict on whether
+    # TWS's execId is Flex's execID; see ad_journal.services.exec_ids.
+    # Both beside the database, which git ignores. Empty turns the
+    # measurement off.
+    exec_id_capture_path: str = "./data/tws_fills_capture.json"
+    exec_id_verdict_path: str = "./data/exec_id_verdict.json"
 
     # ── Derived ───────────────────────────────────────────────────────
 
@@ -160,8 +185,13 @@ class Settings(BaseSettings):
 
     @property
     def sync_enabled(self) -> bool:
-        return bool(self.ibkr_flex_token.get_secret_value()) and bool(
-            self.ibkr_flex_query_id.get_secret_value()
+        # The zone too: a statement whose timestamps cannot be read is
+        # not one to fetch. `validate` refuses to start in that state;
+        # this holds for a Settings that never went through it.
+        return (
+            bool(self.ibkr_flex_token.get_secret_value())
+            and bool(self.ibkr_flex_query_id.get_secret_value())
+            and bool(self.flex_statement_timezone)
         )
 
 
@@ -258,6 +288,33 @@ def _problems(s: Settings) -> list[str]:
             f"DISPLAY_TIMEZONE is not a known IANA timezone: {s.display_timezone!r}."
         )
 
+    # Required whenever any Flex setting is present, not only when both
+    # are: half a configuration is still a configuration someone is
+    # about to finish. The message never carries the value.
+    flex_configured = bool(
+        s.ibkr_flex_token.get_secret_value() or s.ibkr_flex_query_id.get_secret_value()
+    )
+    if s.flex_statement_timezone:
+        try:
+            ZoneInfo(s.flex_statement_timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            out.append("FLEX_STATEMENT_TIMEZONE is not a known IANA timezone.")
+    elif flex_configured:
+        out.append(
+            "FLEX_STATEMENT_TIMEZONE is not set. Flex statements carry bare "
+            "local timestamps with no zone, so there is no safe default. Set "
+            "it to the IANA zone the statement is reported in; every sync "
+            "verifies it against the statement's own clock."
+        )
+
+    from ad_journal.flex.session import parse_session
+
+    if parse_session(s.flex_option_session) is None:
+        out.append(
+            "FLEX_OPTION_SESSION is not `<IANA zone> HH:MM-HH:MM` with the "
+            "open before the close."
+        )
+
     # ── Bounds ────────────────────────────────────────────────────────
     for name, value, low, high in (
         ("SESSION_TTL_HOURS", s.session_ttl_hours, 1, 24 * 365),
@@ -265,7 +322,12 @@ def _problems(s: Settings) -> list[str]:
         ("INTENT_MATCH_WINDOW_MINUTES", s.intent_match_window_minutes, 1, 60 * 24 * 7),
         ("FLEX_BACKOFF_MAX_SECONDS", s.flex_backoff_max_seconds, 1, 600),
         ("FLEX_REQUEST_TIMEOUT_SECONDS", s.flex_request_timeout_seconds, 1, 300),
-        ("FLEX_BACKFILL_DAYS", s.flex_backfill_days, 1, 3650),
+        (
+            "FLEX_OPTION_SESSION_TOLERANCE_MINUTES",
+            s.flex_option_session_tolerance_minutes,
+            0,
+            240,
+        ),
         ("APP_PORT", s.app_port, 1, 65535),
     ):
         if not low <= value <= high:

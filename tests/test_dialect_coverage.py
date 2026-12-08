@@ -114,6 +114,14 @@ ENGINE_MARKERS = (
 # each with the reason. An entry here is a statement about coverage,
 # not an exemption from thinking about it.
 SINGLE_DIALECT = {
+    "test_desktop.py": (
+        "Starts the desktop launcher's server against a throwaway SQLite "
+        "file to read which addresses it listens on, whether a second "
+        "launch reuses it and whether closing stops it. The database is "
+        "there only because the server will not start without one; no "
+        "test in it reads or writes a row, so a second dialect would "
+        "repeat the same socket checks."
+    ),
     "test_every_engine_is_covered.py": (
         "Opens no database on any dialect. It parses the repository's "
         "own source and asserts about which engines install the "
@@ -166,6 +174,43 @@ SINGLE_DIALECT = {
         "Reads the models and the migration as declarations, comparing "
         "what each says. It builds no engine that touches user data, so "
         "there is no dialect behaviour for it to cover."
+    ),
+    "test_window_edge.py": (
+        "Positions opened before the statement window and closed inside it, "
+        "through a sync on SQLite. The rule reads executions in Python; no "
+        "assertion depends on how a dialect stores them."
+    ),
+    "test_kept_ingest.py": (
+        "Ingesting a kept statement through the sync pipeline, on SQLite. "
+        "What it tests is which facts the pipeline is given and what it "
+        "records, not how a dialect stores the rows."
+    ),
+    "test_pre_window_closes.py": (
+        "Fills that close a position opened before the statement window, "
+        "and asset categories the parser does not read. The rules are "
+        "Python's over rows written on SQLite; no assertion depends on how "
+        "a dialect stores them."
+    ),
+    "test_flex_pacing.py": (
+        "Request pacing and IBKR's error codes, against a mock broker on a "
+        "fake clock. It opens no database at all."
+    ),
+    "test_expirations.py": (
+        "How expirations are read and the invariant that none opens a "
+        "position. Rows are inserted by this module or the application on "
+        "SQLite; the rules are Python's and no assertion depends on how a "
+        "dialect stores them."
+    ),
+    "test_statement_sections.py": (
+        "Which sections a statement has, read from the XML and recorded as "
+        "integers. The rows are written by the application under test on "
+        "SQLite; no assertion depends on how a dialect stores an integer."
+    ),
+    "test_statement_clock.py": (
+        "Reading statement timestamps in a zone and checking them against "
+        "a clock. The arithmetic is Python's and the rows are inserted by "
+        "this module, as in test_ingest_and_matching.py; no assertion "
+        "depends on how a dialect stores them."
     ),
     "test_ingest_and_matching.py": (
         "Fill matching and trade building, on SQLite. The logic under "

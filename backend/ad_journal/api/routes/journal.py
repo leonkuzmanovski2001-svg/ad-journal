@@ -9,8 +9,15 @@ from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ad_journal.api.deps import ListParams, get_session, list_params
+from ad_journal.api.deps import (
+    ListParams,
+    RangeParams,
+    get_session,
+    list_params,
+    range_params,
+)
 from ad_journal.api.guard import GuardedRouter
+from ad_journal.api.routes import ranges as range_route
 from ad_journal.api.schemas import (
     AppSettingsIn,
     AppSettingsOut,
@@ -23,14 +30,26 @@ from ad_journal.api.schemas import (
 from ad_journal.config import Settings
 from ad_journal.db import enums as vocab
 from ad_journal.db.models import AppSettings, JournalDay, MarketContext
+from ad_journal.errors import ApiError
 from ad_journal.security.dependencies import settings_dependency
-from ad_journal.services import stats
+from ad_journal.services import ranges, stats
 
 router = GuardedRouter(tags=["journal"])
 
 
 def _zone(settings: Settings) -> ZoneInfo:
     return ZoneInfo(settings.display_timezone)
+
+
+def _not_in_future(day: date, tz: ZoneInfo) -> None:
+    """A day that has not happened cannot be closed out, or opened.
+
+    Today is today in DISPLAY_TIMEZONE, by the same clock the range
+    selector reads, so the picker's last day and this refusal agree
+    (tests/test_journal_days.py::test_a_future_day_cannot_be_opened_or_written).
+    """
+    if day > ranges.today_in(tz, range_route.now()):
+        raise ApiError(422, "journal_day_in_future", "That day has not happened yet.")
 
 
 async def _day_out(
@@ -74,16 +93,33 @@ async def _day_out(
 @router.get("/api/journal", response_model=list[JournalDayOut])
 async def list_journal_days(
     params: ListParams = Depends(list_params),
+    rng: RangeParams = Depends(range_params),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(settings_dependency),
 ) -> list[JournalDayOut]:
+    """Days with a trade or an answer, newest first.
+
+    `since` and `until` select days: a day is listed when its date in
+    `DISPLAY_TIMEZONE` lies between the dates the two bounds fall on.
+    Its figures are always the whole day's, so a bound at noon does not
+    report half a day's profit under that day's date. Enforced by
+    tests/test_ranges.py::test_a_journal_row_reports_its_whole_day_under_a_mid_day_bound.
+    """
     tz = _zone(settings)
-    trades = await stats.closed_trades(session)
+    days_in = ranges.whole_days(rng.since, rng.until, tz)
+    trades = await stats.closed_trades(
+        session, since=days_in.since, until=days_in.until
+    )
     days = {row["day"] for row in stats.daily(trades, tz)}
 
+    query = select(JournalDay)
+    if days_in.first is not None:
+        query = query.where(JournalDay.journal_date >= days_in.first)
+    if days_in.last is not None:
+        query = query.where(JournalDay.journal_date <= days_in.last)
     answered = {
         row.journal_date: row
-        for row in (await session.execute(select(JournalDay))).scalars().all()
+        for row in (await session.execute(query)).scalars().all()
     }
     days |= set(answered)
 
@@ -100,6 +136,7 @@ async def get_journal_day(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(settings_dependency),
 ) -> JournalDayOut:
+    _not_in_future(day, _zone(settings))
     row = await session.get(JournalDay, day)
     return await _day_out(session, day, row, _zone(settings))
 
@@ -111,6 +148,7 @@ async def upsert_journal_day(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(settings_dependency),
 ) -> JournalDayOut:
+    _not_in_future(day, _zone(settings))
     row = await session.get(JournalDay, day)
     if row is None:
         row = JournalDay(journal_date=day)

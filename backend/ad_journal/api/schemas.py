@@ -179,6 +179,8 @@ class ExecutionOut(ORMModel):
     executed_at: datetime
     is_expiration: bool
     is_void: bool
+    # From TWS, before the statement: its commission is not final.
+    provisional: bool = False
 
 
 class TradeOut(ORMModel):
@@ -205,6 +207,9 @@ class TradeOut(ORMModel):
     is_open: bool
     expired_worthless: bool
     needs_attention: bool
+    # Built from TWS's fills before the statement has them: commission
+    # and P&L are not final. See flex.provisional.
+    is_provisional: bool = False
 
 
 class ReviewIn(BaseModel):
@@ -261,6 +266,9 @@ class TradeRow(TradeOut):
     playbook_name: str | None = None
     playbook_hue_index: int | None = None
     has_intent: bool = False
+    # The day the trade is placed on, in DISPLAY_TIMEZONE: the key the
+    # list groups by, decided here so the browser does no zone arithmetic.
+    day: date | None = None
 
 
 class TradeListAggregate(BaseModel):
@@ -275,12 +283,44 @@ class TradeListAggregate(BaseModel):
     expectancy_r: float | None
 
 
+class TradeDay(BaseModel):
+    """One day's header in the trades list, over the whole filtered set."""
+
+    day: date
+    net_pnl: float
+    trade_count: int
+    win_rate: float
+    # Summed over the day's trades that have an R; None when none does.
+    r_total: float | None
+    r_count: int
+
+
+class DayFigure(BaseModel):
+    day: date
+    net_pnl: float
+
+
+class DayOverview(BaseModel):
+    days: int
+    best: DayFigure | None
+    worst: DayFigure | None
+    average: float | None
+    green: int
+    red: int
+    flat: int
+
+
 class TradeList(BaseModel):
     items: list[TradeRow]
     total: int
     limit: int
     offset: int
     aggregate: TradeListAggregate
+    # Every day the filter selects, newest first, and the overview of
+    # them. Not paged: a day split by the page still has its whole
+    # header, and the overview describes the range rather than a page.
+    days: list[TradeDay] = Field(default_factory=list)
+    overview: DayOverview | None = None
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -339,6 +379,22 @@ class AppSettingsOut(BaseModel):
 # ══════════════════════════════════════════════════════════════════════
 #  Statistics
 # ══════════════════════════════════════════════════════════════════════
+
+
+class RangeOut(BaseModel):
+    """A resolved range. `since` and `until` go to every other endpoint."""
+
+    preset: str
+    start: date | None
+    end: date
+    since: datetime | None
+    until: datetime | None
+    label: str
+    today: date
+    # None on an empty database: the first-run state, which every view
+    # tells apart from a range that merely has nothing in it.
+    first_trade_day: date | None
+    timezone: str
 
 
 class EquityPoint(BaseModel):
@@ -413,9 +469,60 @@ class DailyPnl(BaseModel):
     trade_count: int
 
 
+class CalendarDay(BaseModel):
+    day: date
+    in_month: bool
+    in_range: bool
+    # None when nothing closed that day. 0.0 is a day that traded and
+    # netted exactly zero, and the interface draws the two differently.
+    net_pnl: float | None
+    trade_count: int
+
+
+class CalendarWeek(BaseModel):
+    start: date
+    days: list[CalendarDay]
+    net_pnl: float
+    trade_count: int
+
+
+class CalendarMonth(BaseModel):
+    """One block of the calendar: a month, or a single week.
+
+    `start` and `end` are the days the block is about; `in_month` on a
+    day means it lies between them, for a week as for a month.
+    """
+
+    kind: str = "month"
+    month: date
+    start: date
+    end: date
+    weeks: list[CalendarWeek]
+    show_weekends: bool
+    net_pnl: float
+    trade_count: int
+
+
 # ══════════════════════════════════════════════════════════════════════
 #  Sync
 # ══════════════════════════════════════════════════════════════════════
+
+
+class CalendarMonths(BaseModel):
+    months: list[CalendarMonth]
+
+
+class ExecIdCheckOut(BaseModel):
+    """Whether TWS's execId is Flex's execID, in words. Counts only:
+    no ID, contract or account. See services.exec_ids."""
+
+    verdict: str | None
+    title: str
+    detail: str
+    # The short form, kept on screen after the long one is dismissed.
+    line: str
+    seen: bool
+    final: bool
 
 
 class SyncStatusOut(BaseModel):
@@ -427,6 +534,94 @@ class SyncStatusOut(BaseModel):
     last_http_status: int | None
     executions_new: int | None
     intents_sealed: int | None
+    # Rows the last run could not read. Partly unreadable statements are
+    # ingested; this is where a rising number shows.
+    last_skipped_unreadable: int | None = None
+    # Whether the desktop app should sync now that it has opened, and
+    # why not when it should not. See services.autosync.
+    auto_sync_due: bool = False
+    auto_sync_reason: str = "not_configured"
+    exec_id_check: ExecIdCheckOut | None = None
+    # Whether an Activity sync has already run today, in DISPLAY_TIMEZONE:
+    # the desktop Sync button runs one only when none has.
+    flex_ran_today: bool = False
+    # What a confirmation could not carry over, for a person: provisional
+    # fills no statement fill matched, and the reviews held from them.
+    unconfirmed_fills: int = 0
+    held_reviews: int = 0
+    # The run of today's that decided flex_due, if any: what it came to,
+    # whether it received a statement, and the days it covered.
+    today_run: TodayRunOut | None = None
+    # Whether the Activity sync runs now, from the Sync button or on
+    # opening, and why (services.autosync.flex_decision).
+    flex_due: bool = True
+    flex_reason: str = "none_today"
+    last_trading_day: date | None = None
+
+
+class TodayRunOut(BaseModel):
+    started_at: datetime
+    # Its start in DISPLAY_TIMEZONE, HH:MM, for the Sync result.
+    time: str
+    status: str
+    error_code: str
+    statement_received: bool
+    # Our own wording for a refusal (flex.clock.explain_refusal).
+    explanation: str | None = None
+    statement_from_date: date | None = None
+    statement_to_date: date | None = None
+
+
+class FillLineOut(BaseModel):
+    """One fill as a person reads it in the Sync result: its day and
+    time in DISPLAY_TIMEZONE, its contract, side and quantity."""
+
+    day: date | None
+    time: str | None
+    contract: str
+    side: str | None = None
+    quantity: float | None = None
+
+
+class SkippedFillOut(FillLineOut):
+    # flex.provisional: covered, no_side, no_contract or unreadable.
+    reason: str
+
+
+class TwsIngestOut(BaseModel):
+    """What one ingest of the TWS capture did: counts, and each fill it
+    did not write, with the reason."""
+
+    status: str  # "ok", "busy" (a Flex sync is running) or "off"
+    new: int = 0
+    skipped_covered: int = 0
+    skipped_incomplete: int = 0
+    intents_sealed: int = 0
+    provisional_today: int = 0
+    skipped: list[SkippedFillOut] = Field(default_factory=list)
+    # The last day a statement covers: no capture adds a fill on or before it.
+    covered_through: date | None = None
+
+
+class HeldReviewLineOut(BaseModel):
+    day: date
+    time: str
+    contract: str
+
+
+class ConfirmationOut(BaseModel):
+    """Where the TWS fills stand against the statements, one line each."""
+
+    covered_through: date | None
+    # The last statement that succeeded: its days, and the fills it confirmed.
+    statement_from: date | None
+    statement_to: date | None
+    confirmed: list[FillLineOut]
+    # Provisional fills no statement fill matched, and the reviews held.
+    unconfirmed: list[FillLineOut]
+    held_reviews: list[HeldReviewLineOut]
+    # Provisional fills on days no statement has covered yet.
+    awaiting: list[FillLineOut]
 
 
 class SyncRunOut(BaseModel):
@@ -444,7 +639,39 @@ class SyncRunOut(BaseModel):
     executions_new: int
     intents_sealed: int
     trades_rebuilt: int
+    # whenGenerated minus our SendRequest; see ad_journal.flex.clock.
+    statement_clock_offset_seconds: int | None
+    statement_cached: bool | None
+    # Section names from ad_journal.flex.parser.KNOWN_SECTIONS only, and
+    # a count of the rest: never a tag name the broker chose.
+    statement_sections: list[str] | None
+    statement_other_sections: int | None
+    skipped_unreadable: int | None
+    # Required fields the rows lacked, by Client Portal label; see
+    # ad_journal.flex.parser.REQUIRED_FIELDS.
+    statement_fields_missing: list[str] | None
+    skipped_duplicate_expiration: int | None
+    skipped_eae_not_expiration: int | None
+    trades_opened_by_expiration: int | None
+    trades_opened_by_closing_fill: int | None
+    closes_before_window: int | None
+    skipped_unsupported_asset: int | None
+    statement_wait_seconds: int | None
+    requested_new_york_minute: int | None
+    statement_not_ready_polls: int | None
+    # Our own wording for a refusal, from ad_journal.flex.clock.explain_refusal.
+    # Never broker text.
+    explanation: str | None
     ambiguous: int
+    # Provisional fills (from TWS) on the statement's days, retired now
+    # that the statement holds the day; and those of them no statement
+    # fill matched, flagged. See flex.provisional.
+    provisional_retired: int = 0
+    provisional_unconfirmed: int = 0
+    reviews_held: int = 0
+    # The days the statement covered: its fromDate and toDate.
+    statement_from_date: date | None = None
+    statement_to_date: date | None = None
 
 
 class EnumsOut(BaseModel):

@@ -287,6 +287,30 @@ BROKER_TABLE_COLUMNS = {
         "id", "started_at", "finished_at", "status", "error_code",
         "http_status", "attempts", "executions_seen", "executions_new",
         "intents_sealed",
+        # An integer number of seconds; see ad_journal.flex.clock.
+        "statement_clock_offset_seconds",
+        "statement_cached",
+        "statement_not_ready_polls",
+        "requested_at",
+        "resumed_from_run_id",
+        "statement_sections",
+        "statement_other_sections",
+        "skipped_unreadable",
+        "skipped_duplicate_expiration",
+        "skipped_eae_not_expiration",
+        "trades_opened_by_expiration",
+        "trades_opened_by_closing_fill",
+        "closes_before_window",
+        "skipped_unsupported_asset",
+        "statement_wait_seconds",
+        "requested_new_york_minute",
+        "statement_fields_missing",
+        "statement_digest",
+        "ingested_from_kept",
+        "kept_from_run_id",
+        # Dates, the statement's own fromDate and toDate.
+        "statement_from_date",
+        "statement_to_date",
     },
 }
 
@@ -489,7 +513,7 @@ EXPECTED_TOP_LEVEL = {
     "backend", "frontend", "tests", "tools", "fixtures", "docker",
     "pyproject.toml", "alembic.ini", "docker-compose.yml", "Dockerfile",
     "README.md", ".gitignore", ".gitattributes", ".env.example", "LICENSE",
-    "requirements.lock", "requirements.constraints.txt", ".github",
+    "requirements.lock", "requirements.constraints.txt", "requirements.desktop.lock", ".github",
 }
 
 

@@ -106,6 +106,7 @@
                openCloseIndicator="O"
                notes="" />
       </Trades>
+      <OptionEAE />
     </FlexStatement>
   </FlexStatements>
 </FlexQueryResponse>

@@ -10,7 +10,7 @@ import React, { useEffect, useState } from "react";
 import { Lock, X } from "lucide-react";
 import { api } from "../api.js";
 import { fmtTime, money, money2, signed } from "../format.js";
-import { Choices, Empty, Field, GradePip, Loading, Play, Tag } from "./Pieces.jsx";
+import { Choices, Empty, Field, GradePip, Loading, Play, Provisional, Tag } from "./Pieces.jsx";
 
 const BLANK = {
   followed_plan: null,
@@ -24,7 +24,7 @@ const BLANK = {
   mistakes: [],
 };
 
-export default function TradeDrawer({ tradeId, onClose, onSaved, T, vocab }) {
+export default function TradeDrawer({ tradeId, timeZone, onClose, onSaved, T, vocab }) {
   const [detail, setDetail] = useState(null);
   const [form, setForm] = useState(BLANK);
   const [saving, setSaving] = useState(false);
@@ -121,10 +121,16 @@ export default function TradeDrawer({ tradeId, onClose, onSaved, T, vocab }) {
           {!detail && !error && <Loading what="the trade" />}
           {error && <div className="banner">{error}</div>}
 
+          {t && t.is_provisional && (
+            <div className="prov-note">
+              <Provisional /> From TWS, before the Activity statement. Commission and profit
+              are not final; the next sync replaces these fills with the statement's.
+            </div>
+          )}
           {t && (
             <div className="res-strip">
               <div>
-                <span className="k">Profit</span>
+                <span className="k">Profit{t.is_provisional ? " (not final)" : ""}</span>
                 <span
                   className="v"
                   style={{ color: (t.net_pnl || 0) >= 0 ? "var(--win)" : "var(--loss)" }}
@@ -152,7 +158,7 @@ export default function TradeDrawer({ tradeId, onClose, onSaved, T, vocab }) {
                 </span>
               </div>
               <div>
-                <span className="k">Fees</span>
+                <span className="k">Fees{t.is_provisional ? " (not final)" : ""}</span>
                 <span className="v dim">{money2(t.fees)}</span>
               </div>
             </div>
@@ -164,7 +170,7 @@ export default function TradeDrawer({ tradeId, onClose, onSaved, T, vocab }) {
                 <Lock size={11} />
                 <span>
                   {intent.sealed_at
-                    ? `Sealed when the first fill landed, ${fmtTime(intent.sealed_at)}`
+                    ? `Sealed when the first fill landed, ${fmtTime(intent.sealed_at, timeZone)}`
                     : "Not sealed"}
                 </span>
               </div>
@@ -257,7 +263,7 @@ export default function TradeDrawer({ tradeId, onClose, onSaved, T, vocab }) {
                 <tbody>
                   {detail.executions.map((e) => (
                     <tr key={e.id} style={e.is_void ? { opacity: 0.45 } : undefined}>
-                      <td className="mono dim">{fmtTime(e.executed_at)}</td>
+                      <td className="mono dim" title={timeZone}>{fmtTime(e.executed_at, timeZone)}</td>
                       <td>
                         <Tag tone={e.side === "BOT" ? "win" : "loss"}>{e.side}</Tag>
                       </td>

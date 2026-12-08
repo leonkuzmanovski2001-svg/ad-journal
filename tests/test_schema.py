@@ -259,8 +259,13 @@ def test_every_migration_literal_is_accounted_for(path: Path) -> None:
 
 @pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
 def test_the_literal_check_is_actually_examining_something(path: Path) -> None:
-    """A check that inspects nothing approves everything."""
-    assert len(_literals_excluding_docstrings(path.read_text(encoding="utf-8"))) > 50
+    """A check that inspects nothing approves everything.
+
+    The initial schema names every table; a later, additive migration
+    names a handful of columns, and is held to a floor in proportion.
+    """
+    floor = 50 if path.name.startswith("0001_") else 20
+    assert len(_literals_excluding_docstrings(path.read_text(encoding="utf-8"))) > floor
 
 
 def test_the_literal_check_would_catch_a_planted_string(tmp_path: Path) -> None:

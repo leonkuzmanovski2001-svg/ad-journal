@@ -19,6 +19,7 @@ import enum as _enum
 from datetime import UTC, date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -31,6 +32,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -411,6 +413,39 @@ class Execution(Base):
     # Superseded by a correction. The row stays; the trade is rebuilt
     # without it. A sealed intent is never unsealed by this.
     is_void: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # IBKR marks this fill closing, and nothing in the statement opened
+    # the position: it was opened before the statement's window. Not
+    # part of any trade, so outside R and expectancy; IBKR's realised
+    # P&L for it is kept below. Recomputed on every rebuild.
+    # Server-side default as well: a row written by anything other than
+    # the ORM is not a close before the window unless it says so.
+    closes_before_window: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # IBKR's fifoPnlRealized for this fill, as reported.
+    ibkr_realized_pnl: Mapped[float | None] = mapped_column(Money)
+
+    # ── Live fills from TWS ───────────────────────────────────────────
+    # A fill seen in TWS during the session, before any Activity
+    # statement held it. Its `exec_id` is TWS's own with a `tws:` prefix,
+    # so it can never collide with a statement's. Its commission is
+    # TWS's, and not final. See ad_journal.flex.provisional.
+    provisional: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # When an Activity sync covering its day retired it. A retired fill
+    # is also void, so no trade is built from it, and it is kept rather
+    # than deleted: a seal made against it points here, and a seal's
+    # fill cannot be removed (intents.sealed_by_execution_id, RESTRICT).
+    superseded_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # The statement's fill it was matched to when retired, by ID or by
+    # contract, side, quantity, price and time. Not a foreign key: it
+    # records a match, it does not own anything.
+    confirmed_by_execution_id: Mapped[int | None] = mapped_column(Integer)
+    # Retired with no statement fill matched: flagged, for a person.
+    unconfirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     trade_id: Mapped[int | None] = mapped_column(ForeignKey("trades.id", ondelete="SET NULL"))
     sync_run_id: Mapped[int | None] = mapped_column(
@@ -481,6 +516,12 @@ class Trade(Base, TimestampMixin):
     # apart. Matching the wrong intent to a trade is worse than leaving
     # the link empty, so it declines and flags instead of guessing.
     needs_attention: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Built from at least one provisional fill (TWS, not yet in an
+    # Activity statement): its commission and P&L are not final.
+    is_provisional: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     rebuilt_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
@@ -556,6 +597,53 @@ class ReviewMistake(Base):
     review: Mapped[Review] = relationship(back_populates="mistakes")
 
     __table_args__ = (Index("ix_review_mistakes_mistake", "mistake"),)
+
+
+class HeldReview(Base):
+    """A review whose trade did not survive an Activity sync.
+
+    Written on a trade built from provisional fills, when the statement
+    held no fill the trade's opening one could be matched to -- or when
+    two provisional trades' reviews would land on one confirmed trade.
+    Never dropped silently: kept here, whole, and counted on the sync
+    status until a person deals with it. See ad_journal.flex.provisional.
+    """
+
+    __tablename__ = "held_reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    held_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    # What the review was of: the trade's reference, contract and opening
+    # moment, and the fill that opened it. Not foreign keys: the trade is
+    # gone, and the fill is kept anyway (retired, not deleted).
+    trade_ref: Mapped[str] = mapped_column(String(24), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(40), nullable=False)
+    opened_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    opening_execution_id: Mapped[int | None] = mapped_column(Integer)
+
+    followed_plan: Mapped[FollowedPlan | None] = mapped_column(enum_column(FollowedPlan))
+    exit_reason: Mapped[ExitReason | None] = mapped_column(enum_column(ExitReason))
+    moved_stop: Mapped[MovedStop | None] = mapped_column(enum_column(MovedStop))
+    sizing: Mapped[Sizing | None] = mapped_column(enum_column(Sizing))
+    grade: Mapped[Grade | None] = mapped_column(enum_column(Grade))
+    lesson: Mapped[str | None] = mapped_column(String(90))
+    mfe_r: Mapped[float | None] = mapped_column(Ratio)
+    mae_r: Mapped[float | None] = mapped_column(Ratio)
+
+    mistakes: Mapped[list["HeldReviewMistake"]] = relationship(
+        back_populates="held_review", cascade="all, delete-orphan"
+    )
+
+
+class HeldReviewMistake(Base):
+    __tablename__ = "held_review_mistakes"
+
+    held_review_id: Mapped[int] = mapped_column(
+        ForeignKey("held_reviews.id", ondelete="CASCADE"), primary_key=True
+    )
+    mistake: Mapped[Mistake] = mapped_column(enum_column(Mistake), primary_key=True)
+
+    held_review: Mapped[HeldReview] = relationship(back_populates="mistakes")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -645,6 +733,77 @@ class SyncRun(Base):
     executions_seen: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     executions_new: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     intents_sealed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # The statement's `whenGenerated`, read in FLEX_STATEMENT_TIMEZONE,
+    # minus our clock at SendRequest. A fresh statement is a few seconds
+    # positive; see ad_journal.flex.clock for what the rest means. Null
+    # when the run never got as far as a statement.
+    statement_clock_offset_seconds: Mapped[int | None] = mapped_column(Integer)
+    # A cached copy: dated before our request and served without a single
+    # not-ready reply. Recorded as its own fact, not left to be read off
+    # the offset; see ad_journal.flex.clock.refusal_code. Null when the
+    # run never got as far as a statement.
+    statement_cached: Mapped[bool | None] = mapped_column(Boolean)
+    # How many times IBKR answered 1019, not ready, before the statement.
+    # Every fresh statement observed took at least one; every cached copy
+    # took none. A second signal, kept beside the first.
+    statement_not_ready_polls: Mapped[int | None] = mapped_column(Integer)
+    # Our clock at the SendRequest this run's statement answers. For a
+    # resume, the original run's request, not this run's start.
+    requested_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # Set when this run did not send a request of its own but resumed
+    # one an earlier run made and gave up on: that run's id. Without it
+    # a later reader cannot tell why a statement generated well before
+    # this run started was accepted. See ad_journal.flex.client.
+    resumed_from_run_id: Mapped[int | None] = mapped_column(Integer)
+    # Which sections the statement had, as a bitmask over
+    # ad_journal.flex.parser.KNOWN_SECTIONS, and how many it had that are
+    # not on that list. Integers, so the broker's tag names never reach
+    # a column; comparing rows shows a query's shape changing. Null
+    # when the run never got as far as a statement.
+    statement_sections: Mapped[int | None] = mapped_column(Integer)
+    statement_other_sections: Mapped[int | None] = mapped_column(Integer)
+    # Rows the parser did not ingest, by reason; see
+    # ad_journal.flex.parser.SKIP_REASONS. A statement whose rows are
+    # quietly dropped looks, from the journal, like a quiet month.
+    skipped_unreadable: Mapped[int | None] = mapped_column(Integer)
+    skipped_duplicate_expiration: Mapped[int | None] = mapped_column(Integer)
+    skipped_eae_not_expiration: Mapped[int | None] = mapped_column(Integer)
+    # How many trades the ingest would have opened with an expiration.
+    # Nonzero only on a refused run; see ad_journal.flex.ingest.
+    trades_opened_by_expiration: Mapped[int | None] = mapped_column(Integer)
+    trades_opened_by_closing_fill: Mapped[int | None] = mapped_column(Integer)
+    # Fills IBKR marks closing that arrived while the position was flat:
+    # closes of positions opened before the statement's window.
+    closes_before_window: Mapped[int | None] = mapped_column(Integer)
+    # Rows of an asset category this application does not read (CASH,
+    # futures, bonds ...). Counted, never built into a trade.
+    skipped_unsupported_asset: Mapped[int | None] = mapped_column(Integer)
+    # For a statement generated for our request: seconds from our
+    # SendRequest to the statement in hand, and the New York minute of
+    # day (0-1439) the request went out. Null for a cached copy. A few
+    # weeks of these are when to schedule the daily sync.
+    statement_wait_seconds: Mapped[int | None] = mapped_column(Integer)
+    requested_new_york_minute: Mapped[int | None] = mapped_column(Integer)
+    # Which required fields the statement's rows lacked, as a bitmask
+    # over ad_journal.flex.parser.REQUIRED_FIELDS. Zero when none were.
+    statement_fields_missing: Mapped[int | None] = mapped_column(Integer)
+    # The statement's identity: the first 63 bits of its SHA-256, an
+    # integer so no column here holds text. What "already ingested"
+    # is decided by; see ad_journal.tools.ingest_kept_statement.
+    statement_digest: Mapped[int | None] = mapped_column(BigInteger)
+    # True for a run that processed a kept statement rather than one it
+    # fetched, and the run that fetched it, when that run is in this
+    # database. Its requested_at is the fetching run's, recorded.
+    ingested_from_kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    kept_from_run_id: Mapped[int | None] = mapped_column(Integer)
+    # The days the statement says it covers (its fromDate and toDate).
+    # Provisional fills on these days are retired by this run, and no
+    # later capture adds one on or before the last of them.
+    statement_from_date: Mapped[date | None] = mapped_column(Date)
+    statement_to_date: Mapped[date | None] = mapped_column(Date)
 
     __table_args__ = (Index("ix_sync_runs_started_at", "started_at"),)
 

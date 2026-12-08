@@ -7,6 +7,8 @@ not.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,11 +38,33 @@ def make_settings(**overrides: Any) -> Settings:
         "cors_allowed_origins": "https://journal.example",
         "display_timezone": "UTC",
         "static_root": "./does-not-exist",
+        # Keep no statement unless a test asks for one in its own tmp_path:
+        # the default is a path in the repository's data/ directory.
+        "flex_statement_archive": "",
+        # The same for the execution-ID capture and its verdict.
+        "exec_id_capture_path": "",
+        "exec_id_verdict_path": "",
     }
     base.update(overrides)
     # `_env_file=None` stops pydantic-settings reading a real .env and
     # silently filling in values the test did not ask for.
     return Settings(_env_file=None, **base)
+
+
+@pytest.fixture(autouse=True)
+def _no_flex_pacing(request, monkeypatch):
+    """The Flex client spaces its requests for IBKR's rate limit: two
+    seconds apart, six a minute, fifteen before a resume's first poll.
+    Against a mock broker that is only waiting, so it is off unless a
+    test is marked `real_pacing` -- tests/test_flex_pacing.py, which runs
+    the real limits on a fake clock."""
+    if request.node.get_closest_marker("real_pacing"):
+        return
+    from ad_journal.flex import client
+
+    monkeypatch.setattr(client, "MIN_REQUEST_GAP_SECONDS", 0.0)
+    monkeypatch.setattr(client, "MAX_REQUESTS_PER_MINUTE", 10**6)
+    monkeypatch.setattr(client, "RESUME_FIRST_POLL_DELAY_SECONDS", 0.0)
 
 
 @pytest.fixture
@@ -129,6 +153,56 @@ MAX_SKIPPED_TESTS = 2
 _skipped: list[tuple[str, str]] = []
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  The suite writes nothing into data/
+# ══════════════════════════════════════════════════════════════════════
+#
+# data/ holds the real database and the kept statement. A setting whose
+# default is a path there, read by a test that did not override it,
+# writes into real state: it happened with FLEX_STATEMENT_ARCHIVE, whose
+# default put fixture statements beside the real database -- the same
+# shape as the lock tool's test writing stub pins into a tracked file.
+# One manual check after a full run found it. This is the check, run on
+# every run, against whatever default arrives next.
+#
+# Enforced by tests/test_suite_leaves_data_alone.py.
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+def data_snapshot(directory: Path) -> dict[str, str]:
+    """Every file under `directory`, by relative path, to its content hash.
+
+    SQLite's `-shm` is left out: it is shared memory, rewritten by any
+    connection that merely reads, including a server left running.
+    """
+    if not directory.is_dir():
+        return {}
+    return {
+        path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and not path.name.endswith("-shm")
+    }
+
+
+def data_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    changes = [f"new: {name}" for name in sorted(after.keys() - before.keys())]
+    changes += [f"removed: {name}" for name in sorted(before.keys() - after.keys())]
+    changes += [
+        f"changed: {name}"
+        for name in sorted(before.keys() & after.keys())
+        if before[name] != after[name]
+    ]
+    return changes
+
+
+_data_before: dict[str, str] = {}
+
+
+def pytest_sessionstart(session) -> None:
+    _data_before.update(data_snapshot(DATA_DIR))
+
+
 def pytest_runtest_logreport(report) -> None:
     if report.skipped and report.when in ("setup", "call"):
         reason = ""
@@ -161,6 +235,15 @@ def pytest_sessionfinish(session, exitstatus) -> None:
             f"allowed. Counted as tests, not as reasons: pytest prints any "
             f"number of tests sharing a reason as one line."
         )
+
+    changed = data_changes(_data_before, data_snapshot(DATA_DIR))
+    if changed:
+        problems.append(
+            "the suite wrote into data/, which holds the real database and the "
+            "kept statement. A test read a default path that points there. "
+            "(A server left running against data/ can do this too; stop it.)"
+        )
+        problems.extend(f"  {change}" for change in changed)
 
     if problems:
         print("\n\n" + "\n\n".join(problems))

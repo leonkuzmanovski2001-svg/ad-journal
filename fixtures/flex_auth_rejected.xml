@@ -6,6 +6,6 @@
 -->
 <FlexStatementResponse timestamp="04 March, 2031 05:00 PM EST">
   <Status>Fail</Status>
-  <ErrorCode>1003</ErrorCode>
-  <ErrorMessage>Statement is not available.</ErrorMessage>
+  <ErrorCode>1015</ErrorCode>
+  <ErrorMessage>Token is invalid.</ErrorMessage>
 </FlexStatementResponse>

@@ -40,7 +40,22 @@ dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "respx==0.23.1",
-    "ad-journal[postgres]",
+    # Reads which addresses the desktop launcher's server listens on
+    # (tests/test_desktop.py). Already present through pgserver, named
+    # here because a test leans on it.
+    "psutil==7.2.2",
+    "ad-journal[postgres,desktop]",
+]
+
+# The desktop app: a native window around the same server, and the icon
+# drawn for its shortcuts. Not in the container, which serves a browser.
+desktop = [
+    "pywebview==6.2.1",
+    "pillow==12.3.0",
+    # Reads TWS's executions for the execution-ID check, read-only
+    # (ad_journal.desktop.capture). 2.0.1, not 2.1.0: 2.1.0 requires
+    # tzdata below 2026, and tzdata is pinned at 2026.3 above.
+    "ib_async==2.0.1",
 ]
 
 # Ships a real PostgreSQL server as a wheel, so the Postgres suite needs
@@ -69,5 +84,6 @@ pythonpath = ["tests", "backend"]
 addopts = "-q --strict-markers"
 markers = [
     "postgres: runs against a real PostgreSQL server; skips loudly when none is available",
+    "real_pacing: keeps the Flex client's request pacing at its real limits; every other test runs without it",
 ]
 asyncio_mode = "auto"

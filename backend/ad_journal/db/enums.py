@@ -152,6 +152,43 @@ class SyncErrorCode(str, enum.Enum):
     ALREADY_RUNNING = "already_running"
     NOT_CONFIGURED = "not_configured"
     UNKNOWN = "unknown"
+    # The statement's own clock, read in FLEX_STATEMENT_TIMEZONE, does not
+    # agree with ours. Nothing from that statement is ingested.
+    STATEMENT_CLOCK_UNVERIFIED = "statement_clock_unverified"
+    # The statement was generated before our request: IBKR serves one
+    # fresh statement per query per day and this is a cached copy of it.
+    # See README, "One fresh statement a day".
+    STATEMENT_CACHED = "statement_cached"
+    # Generated after an earlier sync run's request, which gave up
+    # waiting before IBKR finished. Ours, finished late, and not resumed.
+    STATEMENT_FROM_EARLIER_REQUEST = "statement_from_earlier_request"
+    # The statement lacks a section this application reads: the Flex
+    # query is configured differently. Ingesting it would sync an
+    # empty journal, successfully, forever.
+    STATEMENT_SECTIONS_MISSING = "statement_sections_missing"
+    # Ingesting the statement would leave a trade opened by an option
+    # expiration. An expiration can only close a position, so the
+    # statement says something this application does not read right.
+    EXPIRATION_OPENS_POSITION = "expiration_opens_position"
+    # A fill IBKR marks closing would open a position. Rebuilding never
+    # does this by construction; the check is there for when it does.
+    CLOSING_FILL_OPENS_POSITION = "closing_fill_opens_position"
+    # IBKR 1018: too many requests from this token. Not the token.
+    RATE_LIMITED = "rate_limited"
+    # IBKR 1017: the reference code is no longer valid.
+    REFERENCE_INVALID = "reference_invalid"
+    # IBKR's "please try again shortly" codes other than 1019.
+    BROKER_BUSY = "broker_busy"
+    # IBKR 1003, 1010, 1014, 1020: the query or the request is refused.
+    QUERY_REJECTED = "query_rejected"
+    # The rows lack fields the parser needs: the query selects too few.
+    STATEMENT_FIELDS_MISSING = "statement_fields_missing"
+    # Rows are present and not one could be read. The backstop for a
+    # misconfiguration the field list does not know about.
+    STATEMENT_UNREADABLE = "statement_unreadable"
+    # An option fill, read in FLEX_STATEMENT_TIMEZONE, falls outside
+    # FLEX_OPTION_SESSION. Nothing from that statement is ingested.
+    FILL_OUTSIDE_SESSION = "fill_outside_session"
 
 
 class IntentAuditAction(str, enum.Enum):

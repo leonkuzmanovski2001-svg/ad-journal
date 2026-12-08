@@ -321,3 +321,76 @@ def test_the_daylight_regression_would_be_caught() -> None:
     panel2 = THEMES["daylight"]["panel2"]
     assert contrast("#8695AF", panel2) < AA_NORMAL
     assert contrast(THEMES["daylight"]["dimmer"], panel2) >= AA_NORMAL
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The P&L calendar
+# ══════════════════════════════════════════════════════════════════════
+#
+# A calendar day is a wash of the win or loss colour over the panel,
+# with its figures in the theme's primary text colour on top. Unlike the
+# washes above, the strength varies with the day's size, so it is
+# checked across the whole span the component can draw rather than at
+# one recorded point -- and against AA itself, not a baseline: these
+# are the numbers the calendar exists to show.
+
+PANELS_JSX = THEMES_JS.parent / "components" / "Panels.jsx"
+EXTRA_JS = THEMES_JS.parent / "extra.js"
+
+
+def _calendar_alpha(name: str) -> float:
+    match = re.search(rf"^const {name} = ([0-9.]+);$", PANELS_JSX.read_text(encoding="utf-8"), re.M)
+    assert match, f"{name} not found in Panels.jsx"
+    return float(match.group(1))
+
+
+def test_figures_on_every_calendar_day_meet_aa_in_every_theme() -> None:
+    low, high = _calendar_alpha("MIN_ALPHA"), _calendar_alpha("MAX_ALPHA")
+    assert 0 < low < high <= 1
+    failures = []
+    for theme, values in THEMES.items():
+        for tone in ("win", "loss"):
+            for step in range(round(low * 100), round(high * 100) + 1):
+                surface = composite(values[tone], values["panel"], step / 100)
+                ratio = contrast(values["bone"], surface)
+                if ratio < AA_NORMAL:
+                    failures.append(f"{theme} {tone} at {step}%: {ratio:.2f}")
+        # A day that netted zero, and the blank days' numbers.
+        if contrast(values["bone"], values["panel2"]) < AA_NORMAL:
+            failures.append(f"{theme} break-even day")
+        if contrast(values["dim"], values["panel"]) < AA_NORMAL:
+            failures.append(f"{theme} day number on a blank day")
+    assert not failures, "calendar figures below AA: " + "; ".join(failures)
+
+
+def test_a_stronger_calendar_wash_would_be_caught() -> None:
+    """The control: past about half strength the text fails somewhere.
+
+    Measured when the cap was chosen -- Miami's green reaches 4.3:1 at
+    50%, and switching to dark text above that leaves a band near the
+    crossover where neither colour reaches 4.5. If this stops failing,
+    the test above is not measuring what it says.
+    """
+    miami = THEMES["miami"]
+    surface = composite(miami["win"], miami["panel"], 0.5)
+    assert contrast(miami["bone"], surface) < AA_NORMAL
+    assert contrast(miami["void"], surface) < AA_NORMAL
+
+
+def test_the_month_total_is_large_enough_for_its_colour() -> None:
+    """The month total is drawn in the tone colour on the panel.
+
+    Daylight's green measures 3.77:1 on white -- below AA for body text,
+    above it for large text (3:1 at 24px, or 18.66px bold). So the total
+    must stay large: shrinking it would make it unreadable on Daylight
+    without changing a colour.
+    """
+    css = EXTRA_JS.read_text(encoding="utf-8")
+    rule = re.search(r"\.plc-total\{([^}]*)\}", css)
+    assert rule, ".plc-total not found"
+    size = float(re.search(r"font-size:([0-9.]+)px", rule.group(1)).group(1))
+    bold = re.search(r"font-weight:(\d+)", rule.group(1))
+    assert size >= 24 or (size >= 18.66 and bold and int(bold.group(1)) >= 700)
+    for theme, values in THEMES.items():
+        for tone in ("win", "loss"):
+            assert contrast(values[tone], values["panel"]) >= 3.0, (theme, tone)

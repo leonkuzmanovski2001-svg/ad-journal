@@ -2,25 +2,37 @@
 
 from __future__ import annotations
 
-from fastapi import Depends
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from ad_journal.api.deps import ListParams, get_session, list_params
+from ad_journal.api.deps import (
+    ListParams,
+    RangeParams,
+    get_session,
+    list_params,
+    range_params,
+)
 from ad_journal.api.guard import GuardedRouter
 from ad_journal.api.schemas import (
     ReviewIn,
     ReviewOut,
+    DayOverview,
+    TradeDay,
     TradeDetail,
     TradeList,
     TradeListAggregate,
     TradeOut,
     TradeRow,
 )
-from ad_journal.db.enums import Grade, Mistake
+from ad_journal.config import Settings
+from ad_journal.db.enums import Emotion, Grade, Mistake
 from ad_journal.db.models import Execution, Intent, Review, ReviewMistake, Trade
 from ad_journal.errors import ApiError
+from ad_journal.security.dependencies import settings_dependency
 from ad_journal.services import stats
 
 router = GuardedRouter(prefix="/api/trades", tags=["trades"])
@@ -51,19 +63,42 @@ async def list_trades(
     mistake: Mistake | None = None,
     needs_attention: bool | None = None,
     include_open: bool = False,
+    quadrant: str | None = None,
+    hour: int | None = Query(None, ge=0, le=23),
+    emotion: Emotion | None = None,
+    source: str | None = None,
     params: ListParams = Depends(list_params),
+    rng: RangeParams = Depends(range_params),
     session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(settings_dependency),
 ) -> TradeList:
     """Filtered trades, with an aggregate over the whole filtered set.
 
     The aggregate is computed over everything the filter selects, not
     over the returned page. A footer reading "12 trades, $400" while the
     filter selects 300 is worse than no footer.
+
+    `since` and `until` select on the moment a trade is placed on a day
+    everywhere else -- when it closed, or when it opened if it has not --
+    so a trade listed under a range is a trade the calendar and the
+    totals count under the same range. Enforced by
+    tests/test_ranges.py::test_every_ranged_endpoint_applies_the_range.
     """
     if result not in (None, "winners", "losers"):
         raise ApiError(
             422, "invalid_result_filter", "result must be 'winners' or 'losers'."
         )
+    if quadrant not in (None, *stats.QUADRANTS):
+        raise ApiError(
+            422,
+            "invalid_quadrant",
+            "quadrant must be one of: " + ", ".join(stats.QUADRANTS),
+        )
+    if source not in (None, "signal", "discretionary"):
+        raise ApiError(
+            422, "invalid_source", "source must be 'signal' or 'discretionary'."
+        )
+    tz = ZoneInfo(settings.display_timezone)
 
     query = select(Trade).options(
         selectinload(Trade.review).selectinload(Review.mistakes),
@@ -73,6 +108,7 @@ async def list_trades(
         query = query.where(Trade.is_open.is_(False))
     if needs_attention is not None:
         query = query.where(Trade.needs_attention.is_(needs_attention))
+    query = stats.within(query, stats.trade_moment(), rng.since, rng.until)
 
     all_trades = list((await session.execute(query)).scalars().all())
 
@@ -96,6 +132,17 @@ async def list_trades(
         if result == "winners" and float(trade.net_pnl or 0) <= 0:
             return False
         if result == "losers" and float(trade.net_pnl or 0) > 0:
+            return False
+        # The panels' own definitions, from `services.stats`, so the
+        # trades a panel opens are the trades it counted
+        # (tests/test_drilldown.py::test_each_panel_opens_exactly_the_trades_it_counted).
+        if quadrant is not None and stats.quadrant(trade) != quadrant:
+            return False
+        if hour is not None and stats.opened_hour(trade, tz) != hour:
+            return False
+        if emotion is not None and (trade.intent is None or trade.intent.emotion is not emotion):
+            return False
+        if source is not None and stats.source(trade) != source:
             return False
         return True
 
@@ -125,8 +172,11 @@ async def list_trades(
                 else None,
                 playbook_hue_index=playbook.hue_index if playbook else None,
                 has_intent=intent is not None,
+                day=stats.local_day(trade, tz),
             )
         )
+
+    days = stats.day_groups(filtered, tz)
 
     return TradeList(
         items=rows,
@@ -138,6 +188,8 @@ async def list_trades(
             net_pnl=round(sum(float(t.net_pnl or 0) for t in filtered), 2),
             expectancy_r=stats._expectancy(filtered),
         ),
+        days=[TradeDay(**row) for row in days],
+        overview=DayOverview(**stats.day_overview(days)),
     )
 
 

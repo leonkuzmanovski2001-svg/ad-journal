@@ -15,12 +15,11 @@
 import React, { useEffect, useState } from "react";
 import { Shield, X } from "lucide-react";
 import { api } from "../api.js";
-import { todayISO } from "../format.js";
 import { Choices, Field } from "./Pieces.jsx";
 
 const RISK_STEPS = [0.25, 0.5, 0.75, 1, 1.5];
 
-export default function NewTrade({ onClose, onArmed, playbooks, vocab }) {
+export default function NewTrade({ today, onClose, onArmed, playbooks, vocab }) {
   const [v, setV] = useState({
     symbol: "",
     side: "LONG",
@@ -45,10 +44,14 @@ export default function NewTrade({ onClose, onArmed, playbooks, vocab }) {
 
   useEffect(() => {
     api
-      .marketContext(todayISO())
+      // The display zone's today, as the server reckons it -- the same
+      // day the server snapshots onto the intent when it is armed. The
+      // browser's UTC date was used here, and agreed with the server
+      // only because the server read UTC too.
+      .marketContext(today)
       .then(setContext)
       .catch(() => setContext(null));
-  }, []);
+  }, [today]);
 
   const set = (key, value) => setV((prev) => ({ ...prev, [key]: value }));
 

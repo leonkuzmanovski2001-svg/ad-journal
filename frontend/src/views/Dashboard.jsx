@@ -7,41 +7,52 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Plus } from "lucide-react";
-import { api } from "../api.js";
-import { fmtDate, hueFor, money, signed } from "../format.js";
-import { Calendar, Matrix } from "../components/Panels.jsx";
-import { Empty, GradePip, Loading, Play, Tag } from "../components/Pieces.jsx";
+import { CalendarX, Plus } from "lucide-react";
+import { api, bounds } from "../api.js";
+import { fmtDate, hueFor, inRange, money, signed } from "../format.js";
+import { Matrix, PnlCalendar } from "../components/Panels.jsx";
+import { Empty, GradePip, Loading, Play, Provisional, Tag } from "../components/Pieces.jsx";
 
-export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
+export default function Dashboard({
+  T,
+  themeKey,
+  range,
+  openTrade,
+  openDay,
+  openDrill,
+  onLogIntent,
+  refreshKey,
+}) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
+    const within = bounds(range);
     Promise.all([
-      api.stats.summary(),
-      api.stats.matrix(),
-      api.stats.daily(),
-      api.stats.mistakeCost(),
-      api.trades({ limit: 6 }),
+      api.stats.summary(within),
+      api.stats.matrix(within),
+      api.stats.mistakeCost(within),
+      api.trades({ limit: 6, ...within }),
     ])
-      .then(([summary, matrix, daily, mistakes, trades]) => {
-        if (!cancelled) setData({ summary, matrix, daily, mistakes, trades });
+      .then(([summary, matrix, mistakes, trades]) => {
+        if (!cancelled) setData({ summary, matrix, mistakes, trades });
       })
       .catch((e) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, range]);
 
   if (error) return <div className="banner">{error}</div>;
   if (!data) return <Loading what="the desk" />;
 
-  const { summary, matrix, daily, mistakes, trades } = data;
-  const hasTrades = summary.count > 0;
+  const { summary, matrix, mistakes, trades } = data;
 
-  if (!hasTrades) {
+  // The first-run state is "no closed trade, ever", which the range
+  // reports whatever is selected. A range that is merely empty is a
+  // different thing and says so below, panel by panel.
+  if (!range.first_trade_day) {
     return (
       <div className="stack">
         <section className="panel">
@@ -63,11 +74,15 @@ export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
     );
   }
 
+  if (summary.count === 0) {
+    return <EmptyRange range={range} />;
+  }
+
   return (
     <div className="stack">
       <section className="hero">
         <div className="hero-l">
-          <div className="hero-lab">Net profit</div>
+          <div className="hero-lab">Net profit, {range.label}</div>
           <div className={`hero-num ${summary.net >= 0 ? "pos" : "neg"}`}>
             {money(summary.net)}
           </div>
@@ -139,21 +154,26 @@ export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
           <span className="ph-note">Grades A and B count as following the plan</span>
         </header>
         <div className="pad">
-          <Matrix data={matrix} />
+          <Matrix data={matrix} onOpen={openDrill} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <header className="ph">
+          <h3>Daily result</h3>
+          <span className="ph-note">{range.label}</span>
+        </header>
+        <div className="pad">
+          <PnlCalendar
+            range={range}
+            refreshKey={refreshKey}
+            themeKey={themeKey}
+            onOpenDay={openDay}
+          />
         </div>
       </section>
 
       <div className="grid-2">
-        <section className="panel">
-          <header className="ph">
-            <h3>Daily result</h3>
-            <span className="ph-note">Last nine weeks</span>
-          </header>
-          <div className="pad">
-            <Calendar daily={daily} />
-          </div>
-        </section>
-
         <section className="panel edge">
           <header className="ph">
             <h3>What the mistakes cost</h3>
@@ -167,7 +187,18 @@ export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
             {mistakes.length ? (
               <div className="cost-rows">
                 {mistakes.slice(0, 6).map((row, i) => (
-                  <div className="cost-row" key={row.mistake}>
+                  <button
+                    type="button"
+                    className="cost-row cost-link"
+                    key={row.mistake}
+                    title={`Open the ${row.count} trades tagged ${row.mistake}`}
+                    onClick={() =>
+                      openDrill({
+                        label: `Mistake: ${row.mistake}`,
+                        params: { mistake: row.mistake },
+                      })
+                    }
+                  >
                     <i className="pip" style={{ background: hueFor(T, i) }} />
                     <span className="cost-m">{row.mistake}</span>
                     <span className="cost-n mono">{row.count}</span>
@@ -177,7 +208,7 @@ export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
                     >
                       {money(row.net_pnl)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             ) : (
@@ -187,42 +218,102 @@ export default function Dashboard({ T, openTrade, onLogIntent, refreshKey }) {
             )}
           </div>
         </section>
+
+        <section className="panel">
+          <header className="ph">
+            <h3>Latest trades</h3>
+          </header>
+          {trades.items.length ? (
+            <table className="tbl">
+              <tbody>
+                {trades.items.map((t) => (
+                  <tr key={t.id} onClick={() => openTrade(t.id)}>
+                    <td className="mono dim">{fmtDate(t.closed_at || t.opened_at, range.timezone)}</td>
+                    <td className="sym">
+                      {t.underlying_symbol || t.symbol}{" "}
+                      {t.strike != null && (
+                        <span className="dimmer">
+                          {Math.round(t.strike)}
+                          {t.option_right}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <Tag tone={t.direction === "LONG" ? "win" : "loss"}>{t.direction}</Tag>
+                    </td>
+                    <td className="dim small">
+                      {t.is_provisional ? <Provisional /> : t.needs_attention ? "Needs attention" : ""}
+                    </td>
+                    <td className="mono num" style={{ color: (t.net_pnl || 0) >= 0 ? "var(--win)" : "var(--loss)" }}>
+                      {t.net_pnl == null ? "—" : money(t.net_pnl)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <Empty small title="No closed trades yet" />
+          )}
+        </section>
       </div>
+    </div>
+  );
+}
+
+/* A range with nothing closed in it.
+ *
+ * Every panel the desk normally draws is here, each saying it has
+ * nothing, rather than drawing $0, a matrix of zeros and a mistake cost
+ * in the loss colour -- which on a glance is a flat month with a loss in
+ * it, not an empty one. */
+function EmptyRange({ range }) {
+  const note = `Nothing closed ${inRange(range)}.`;
+  return (
+    <div className="stack">
+      <section className="panel">
+        <Empty icon={CalendarX} title={`No closed trades ${inRange(range)}`}>
+          The figures on this page are built from closed trades, and none closed in
+          this range. Widen it from the selector above, or choose All time.
+        </Empty>
+      </section>
 
       <section className="panel">
         <header className="ph">
-          <h3>Latest trades</h3>
+          <h3>Process against outcome</h3>
+          <span className="ph-note">{range.label}</span>
         </header>
-        {trades.items.length ? (
-          <table className="tbl">
-            <tbody>
-              {trades.items.map((t) => (
-                <tr key={t.id} onClick={() => openTrade(t.id)}>
-                  <td className="mono dim">{fmtDate(t.closed_at || t.opened_at)}</td>
-                  <td className="sym">
-                    {t.underlying_symbol || t.symbol}{" "}
-                    {t.strike != null && (
-                      <span className="dimmer">
-                        {Math.round(t.strike)}
-                        {t.option_right}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <Tag tone={t.direction === "LONG" ? "win" : "loss"}>{t.direction}</Tag>
-                  </td>
-                  <td className="dim small">{t.needs_attention ? "Needs attention" : ""}</td>
-                  <td className="mono num" style={{ color: (t.net_pnl || 0) >= 0 ? "var(--win)" : "var(--loss)" }}>
-                    {t.net_pnl == null ? "—" : money(t.net_pnl)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <Empty small title="No closed trades yet" />
-        )}
+        <Empty small title="Nothing to place yet">
+          {note}
+        </Empty>
       </section>
+
+      <section className="panel">
+        <header className="ph">
+          <h3>Daily result</h3>
+          <span className="ph-note">{range.label}</span>
+        </header>
+        <Empty small title="No trading days in this range">
+          {note}
+        </Empty>
+      </section>
+
+      <div className="grid-2">
+        <section className="panel">
+          <header className="ph">
+            <h3>What the mistakes cost</h3>
+          </header>
+          <Empty small title="Nothing to count yet">
+            {note}
+          </Empty>
+        </section>
+
+        <section className="panel">
+          <header className="ph">
+            <h3>Latest trades</h3>
+          </header>
+          <Empty small title={`No closed trades ${inRange(range)}`} />
+        </section>
+      </div>
     </div>
   );
 }
