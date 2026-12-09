@@ -11,9 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 import types
 from pathlib import Path
@@ -25,9 +28,11 @@ import pytest
 from ad_journal.db.enums import SyncErrorCode
 from ad_journal.desktop import launcher
 from ad_journal.desktop.bridge import Bridge
+from ad_journal.api.routes.health import LAUNCH_NONCE_FILE, LAUNCH_NONCE_HEADER
 from ad_journal.desktop.launcher import (
     HOST,
     LauncherError,
+    answers_as_this_app,
     frontend_stale,
     healthy,
     server_command,
@@ -71,14 +76,33 @@ def server_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
+def copy_of_the_app(destination: Path) -> Path:
+    """The application's code in a folder of its own, so a server started
+    from it has its own data/ -- not the real one, which the suite must
+    not write to, and not another test's."""
+    shutil.copytree(
+        REPO / "backend",
+        destination / "backend",
+        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
+    )
+    shutil.copy2(REPO / "alembic.ini", destination / "alembic.ini")
+    (destination / "data").mkdir()
+    return destination
+
+
 @pytest.fixture
-def server(tmp_path):
+def app_copy(tmp_path) -> Path:
+    return copy_of_the_app(tmp_path / "app")
+
+
+@pytest.fixture
+def server(tmp_path, app_copy):
     """A server started by the launcher, stopped afterwards whatever happens."""
     setup_logging(tmp_path / "desktop.log")
     port = free_port()
     process, reused = start_server(
         port,
-        repo=REPO,
+        repo=app_copy,
         cwd=tmp_path,
         python=Path(sys.executable),
         env=server_env(tmp_path),
@@ -150,20 +174,20 @@ def test_the_server_runs_without_a_window(monkeypatch, tmp_path) -> None:
         seen.update(kwargs, command=command)
         return Started()
 
-    monkeypatch.setattr(launcher, "healthy", lambda port, timeout=1.0: "command" in seen)
+    monkeypatch.setattr(launcher, "answers_as_this_app", lambda port, nonce, timeout=1.0: "command" in seen)
     monkeypatch.setattr(launcher, "port_taken", lambda port: False)
     monkeypatch.setattr(launcher.subprocess, "Popen", popen)
     setup_logging(tmp_path / "desktop.log")
-    start_server(9, repo=REPO, log_path=tmp_path / "server.log")
+    start_server(9, repo=REPO, log_path=tmp_path / "server.log", data_dir=tmp_path / "data")
     if sys.platform == "win32":
         assert seen["creationflags"] & subprocess.CREATE_NO_WINDOW
     assert seen["stdin"] is subprocess.DEVNULL
     assert seen["command"][seen["command"].index("--host") + 1] == "127.0.0.1"
 
 
-def test_a_running_server_is_reused_not_doubled(server, tmp_path) -> None:
+def test_a_running_server_is_reused_not_doubled(server, tmp_path, app_copy) -> None:
     port, process, _ = server
-    again, reused = start_server(port, repo=REPO, cwd=tmp_path, env=server_env(tmp_path))
+    again, reused = start_server(port, repo=app_copy, cwd=tmp_path, env=server_env(tmp_path))
     assert (again, reused) == (None, True)
     # Still the one process listening.
     owners = {
@@ -194,7 +218,62 @@ def test_a_port_held_by_something_else_is_refused(tmp_path) -> None:
         squatter.listen()
         port = squatter.getsockname()[1]
         with pytest.raises(LauncherError, match="not this app"):
-            start_server(port, repo=REPO, cwd=tmp_path, env=server_env(tmp_path))
+            start_server(port, repo=REPO, cwd=tmp_path, env=server_env(tmp_path), data_dir=tmp_path / "data")
+
+
+def test_the_launch_nonce_is_written_fresh_and_echoed_only_to_its_holder(server, app_copy) -> None:
+    """The proof of identity: a nonce in this checkout's data/, echoed by
+    the server only to a caller that sends it. Without it, /healthz says
+    what it always said and nothing more."""
+    port, _, _ = server
+    nonce = (app_copy / "data" / LAUNCH_NONCE_FILE).read_text(encoding="ascii")
+    assert len(nonce) == 32
+    assert answers_as_this_app(port, nonce)
+
+    plain = httpx.get(f"http://{HOST}:{port}/healthz")
+    assert plain.json() == {"status": "ok"} and LAUNCH_NONCE_HEADER not in plain.headers
+    wrong = httpx.get(f"http://{HOST}:{port}/healthz", headers={LAUNCH_NONCE_HEADER: "0" * 32})
+    assert LAUNCH_NONCE_HEADER not in wrong.headers
+    assert not answers_as_this_app(port, "0" * 32)
+
+
+def test_this_app_from_another_folder_is_not_reused(server, tmp_path) -> None:
+    """The same application on the port, from another checkout: it reads
+    its own data/, never echoes this launch's nonce, and is refused like
+    anything else holding the port."""
+    port, _, _ = server
+    other = copy_of_the_app(tmp_path / "other")
+    setup_logging(tmp_path / "desktop.log")
+    with pytest.raises(LauncherError, match="not this app"):
+        start_server(port, repo=other, cwd=tmp_path, env=server_env(tmp_path))
+
+
+def test_something_that_copies_the_health_answer_is_refused(tmp_path) -> None:
+    """`{"status": "ok"}` from /healthz is not proof: anything can say it."""
+
+    class Impostor(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"status": "ok"}'
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    impostor = ThreadingHTTPServer((HOST, 0), Impostor)
+    threading.Thread(target=impostor.serve_forever, daemon=True).start()
+    try:
+        port = impostor.server_address[1]
+        assert healthy(port)
+        setup_logging(tmp_path / "desktop.log")
+        with pytest.raises(LauncherError, match="not this app"):
+            start_server(port, repo=REPO, cwd=tmp_path, env=server_env(tmp_path), data_dir=tmp_path / "data")
+    finally:
+        impostor.shutdown()
+        impostor.server_close()
 
 
 def test_a_server_that_dies_starting_is_reported(tmp_path) -> None:
@@ -204,7 +283,7 @@ def test_a_server_that_dies_starting_is_reported(tmp_path) -> None:
     with pytest.raises(LauncherError, match="stopped while starting"):
         start_server(
             free_port(),
-            repo=REPO,
+            repo=copy_of_the_app(tmp_path / "app"),
             cwd=tmp_path,
             python=Path(sys.executable),
             env=env,
@@ -311,7 +390,14 @@ def test_signed_out_and_a_refused_secret_are_named() -> None:
 
 
 class Window:
-    """What the bridge reads from a pywebview window: its cookies."""
+    """What the bridge reads from a pywebview window: where it is, and its
+    cookies."""
+
+    def __init__(self, url: str = "http://127.0.0.1:9/") -> None:
+        self.url = url
+
+    def get_current_url(self):
+        return self.url
 
     def get_cookies(self):
         cookie = SimpleCookie()
@@ -441,7 +527,7 @@ def test_a_server_it_starts_runs_on_a_migrated_database(tmp_path, monkeypatch) -
 
     run.code = 0
     answers = iter([False, True])
-    monkeypatch.setattr(launcher, "healthy", lambda port, timeout=1.0: next(answers))
+    monkeypatch.setattr(launcher, "answers_as_this_app", lambda port, nonce, timeout=1.0: next(answers))
     monkeypatch.setattr(launcher, "port_taken", lambda port: False)
     monkeypatch.setattr(launcher.subprocess, "run", run)
     monkeypatch.setattr(launcher.subprocess, "Popen", Started)
@@ -450,7 +536,58 @@ def test_a_server_it_starts_runs_on_a_migrated_database(tmp_path, monkeypatch) -
 
     run.code = 1
     order.clear()
-    monkeypatch.setattr(launcher, "healthy", lambda port, timeout=1.0: False)
+    monkeypatch.setattr(launcher, "answers_as_this_app", lambda port, nonce, timeout=1.0: False)
     with pytest.raises(launcher.LauncherError, match="brought up to date"):
         launcher.start_server(8999, repo=tmp_path, python=Path("py"), log_path=tmp_path / "s.log", migrate=True)
     assert order == ["-m alembic upgrade head"]
+
+
+class Lost:
+    """A window that cannot say where it is."""
+
+    def get_current_url(self):
+        raise RuntimeError("no address")
+
+    def get_cookies(self):
+        return []
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        None,
+        Window("https://elsewhere.example/"),
+        Window("http://127.0.0.1:9999/"),
+        Window("http://localhost:9/"),
+        Window("https://127.0.0.1:9/"),
+        Window("file:///page.html"),
+        Window(""),
+        Lost(),
+    ],
+    ids=["no-window", "other-site", "other-port", "other-host-name", "other-scheme", "file", "blank", "unreadable"],
+)
+def test_the_bridge_answers_only_the_apps_own_page(tmp_path, window) -> None:
+    """Each method the page may call answers nothing, and asks the server
+    nothing, unless the window is on the app's own base URL."""
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(200, json={"auto_sync_due": True, "flex_due": True})
+
+    bridge = bridge_over(handler, tmp_path)
+    bridge._result_path = tmp_path / "last.json"
+    bridge._result_path.write_text('{"title": "kept"}', encoding="utf-8")
+    bridge._attach(window)
+    assert bridge.sync() is None
+    assert bridge.auto_sync() is None
+    assert bridge.last_result() is None
+    assert asked == []
+
+
+def test_the_bridge_answers_its_own_page_at_any_path(tmp_path) -> None:
+    bridge = bridge_over(lambda request: httpx.Response(200, json={}), tmp_path)
+    bridge._result_path = tmp_path / "last.json"
+    bridge._result_path.write_text('{"title": "kept"}', encoding="utf-8")
+    bridge._attach(Window("http://127.0.0.1:9/trades?day=2031-03-13#top"))
+    assert bridge.last_result() == {"title": "kept"}

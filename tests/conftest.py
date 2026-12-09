@@ -27,6 +27,22 @@ TEST_SESSION_SECRET = "s" * 64
 TEST_SYNC_SECRET = "y" * 64
 
 
+class AppWindow:
+    """A pywebview window as the desktop bridge sees it: where it is, and
+    its cookies. On the app's own page unless told otherwise; the bridge
+    answers nothing anywhere else."""
+
+    def __init__(self, url: str = "http://127.0.0.1:9/", cookies: list | None = None) -> None:
+        self.url = url
+        self.cookies = cookies or []
+
+    def get_current_url(self) -> str:
+        return self.url
+
+    def get_cookies(self) -> list:
+        return list(self.cookies)
+
+
 def make_settings(**overrides: Any) -> Settings:
     """A valid Settings object, with any field overridden."""
     base: dict[str, Any] = {
@@ -151,6 +167,28 @@ ALLOWED_SKIPS = (
 MAX_SKIPPED_TESTS = 2
 
 _skipped: list[tuple[str, str]] = []
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Where the application may write, during the suite
+# ══════════════════════════════════════════════════════════════════════
+#
+# The kept statement, the TWS capture and the exec-ID verdict are
+# confined to the repository's data/ (ad_journal.config.DATA_ROOT), and
+# that folder holds real state the suite must not touch. So for every
+# test the confinement root is pytest's own temporary directory, under
+# which every test's tmp_path lies: a test may write its own files, and
+# none can reach the real data/. Tests of the confinement itself set
+# their own root.
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _data_root_is_the_suites_temporary_directory(tmp_path_factory):
+    import ad_journal.config as config
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(config, "DATA_ROOT", tmp_path_factory.getbasetemp())
+        yield
 
 
 # ══════════════════════════════════════════════════════════════════════

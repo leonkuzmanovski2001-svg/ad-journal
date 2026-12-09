@@ -16,10 +16,14 @@ beside it:
   inconclusive  anything else: no covered fill yet, or some covered
                 fill found in neither form.
 
-SAME or DIFFERENT on at least one covered fill is final: the comparison
-stops and the verdict is no longer recomputed. The capture goes on, for
-the journal's provisional fills. Inconclusive is redone after every sync until it is one
-of the two.
+SAME or DIFFERENT is final only on enough evidence: at least
+MIN_FINAL_FILLS covered fills across at least MIN_FINAL_DAYS trading
+days. Then the comparison stops and the verdict is no longer recomputed;
+before that it is recomputed after every sync, as inconclusive is. A
+final SAME is what lets a provisional trade's work carry over by
+execution ID, and one quiet day of a handful of fills is too little to
+stake that on. The capture goes on regardless, for the journal's
+provisional fills.
 
 What is written holds counts, offsets in seconds and zone names --
 never an ID, a contract, a price or an account -- because it is shown
@@ -42,6 +46,9 @@ from ad_journal.db.models import Execution
 
 SAME, DIFFERENT, INCONCLUSIVE = "SAME", "DIFFERENT", "inconclusive"
 FINAL = (SAME, DIFFERENT)
+# The evidence a verdict needs before it is final.
+MIN_FINAL_FILLS = 10
+MIN_FINAL_DAYS = 2
 # How far apart in time a fill found by its attributes may be. A fill
 # is timestamped to the second on both sides; two minutes allows for a
 # clock disagreement without admitting the next fill at the same price.
@@ -121,13 +128,22 @@ def fills_from(capture: dict | None) -> list[Fill]:
     return found
 
 
-def is_final(verdict: dict | None) -> bool:
-    """SAME or DIFFERENT, measured on at least one real fill."""
+def enough_evidence(verdict: dict | None) -> bool:
+    """At least MIN_FINAL_FILLS covered fills across MIN_FINAL_DAYS days."""
     return bool(
         verdict
-        and verdict.get("verdict") in FINAL
-        and int(verdict.get("covered") or 0) > 0
+        and int(verdict.get("covered") or 0) >= MIN_FINAL_FILLS
+        and int(verdict.get("days") or 0) >= MIN_FINAL_DAYS
     )
+
+
+def is_final(verdict: dict | None) -> bool:
+    """SAME or DIFFERENT, on enough real fills to stop comparing.
+
+    Read from the counts every time, never from a stored flag, so a
+    verdict file recorded under an older rule is held to this one.
+    """
+    return bool(verdict and verdict.get("verdict") in FINAL and enough_evidence(verdict))
 
 
 # ── the judgement ───────────────────────────────────────────────────────
@@ -341,7 +357,23 @@ def describe(verdict: dict | None, capture: dict | None) -> dict | None:
     covered = int(verdict.get("covered") or 0)
     days = int(verdict.get("days") or 0)
     offsets = _offsets_in_words(verdict.get("offsets") or {})
-    if word == SAME:
+    final = is_final(verdict)
+    if word in FINAL and not final:
+        so_far = "the same way" if word == SAME else "differently"
+        title = "Exec-ID check: not decided yet."
+        detail = (
+            f"So far TWS and the Activity statement name fills {so_far}: "
+            f"{_n(covered, 'captured fill', 'captured fills')} on {_n(days, 'day', 'days')} "
+            f"compared. A verdict needs at least {MIN_FINAL_FILLS} fills across "
+            f"{MIN_FINAL_DAYS} trading days before it is final, so live fills are "
+            f"not matched on execution ID yet. {offsets} The comparison runs again "
+            "after the next sync."
+        )
+        line = (
+            f"Exec-ID check: {word} so far ({_n(covered, 'fill', 'fills')}, "
+            f"{_n(days, 'day', 'days')}; final at {MIN_FINAL_FILLS} over {MIN_FINAL_DAYS})."
+        )
+    elif word == SAME:
         title = "TWS and the Activity statement name fills the same way."
         detail = (
             f"All {_n(covered, 'captured fill', 'captured fills')} on "
@@ -393,5 +425,5 @@ def describe(verdict: dict | None, capture: dict | None) -> dict | None:
         "detail": " ".join(detail.split()),
         "line": line,
         "seen": bool(verdict.get("seen")),
-        "final": is_final(verdict),
+        "final": final,
     }

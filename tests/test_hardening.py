@@ -493,6 +493,17 @@ def test_the_policy_reader_can_see_a_widened_directive() -> None:
 # ══════════════════════════════════════════════════════════════════════
 
 
+@pytest.fixture
+def shipped_data_root(monkeypatch):
+    """The repository's own data/ as the confinement root, as shipped.
+    The suite points it at a temporary directory, which the shipped
+    `./data/...` defaults are rightly outside of. These tests validate
+    and build the app; they write nothing there."""
+    import ad_journal.config as config
+
+    monkeypatch.setattr(config, "DATA_ROOT", config.REPO_ROOT / "data")
+
+
 def test_the_shipped_default_origin_is_a_single_explicit_loopback_origin() -> None:
     from ad_journal.config import Settings
 
@@ -508,7 +519,7 @@ def test_the_shipped_default_origin_is_a_single_explicit_loopback_origin() -> No
     assert "*" not in origins
 
 
-def test_the_shipped_default_is_accepted_by_validation_and_by_the_app() -> None:
+def test_the_shipped_default_is_accepted_by_validation_and_by_the_app(shipped_data_root) -> None:
     from ad_journal.config import Settings, validate
 
     shipped = Settings(
@@ -524,7 +535,7 @@ def test_the_shipped_default_is_accepted_by_validation_and_by_the_app() -> None:
     assert options["allow_credentials"] is True
 
 
-def test_the_shipped_default_origin_is_reflected_and_others_are_not() -> None:
+def test_the_shipped_default_origin_is_reflected_and_others_are_not(shipped_data_root) -> None:
     """Behaviour, not configuration: the header a browser would receive."""
     from ad_journal.config import Settings
 

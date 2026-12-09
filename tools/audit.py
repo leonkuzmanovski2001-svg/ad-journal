@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -762,6 +763,163 @@ def check_commit_metadata() -> None:
     report(not offenders, "commit metadata", f"{len(rows)} commit(s) examined")
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  8. Dates in the window the application has been used for real
+# ══════════════════════════════════════════════════════════════════════
+#
+#  A date is the most personal thing a trading journal's documentation
+#  can carry without meaning to: "the statement of 13 October", "the
+#  fills of the 17th" say when someone traded. A hand scrub took them
+#  out once, and the next edit that explained a fix by its date would
+#  have put one back. So any date from the month this repository began
+#  up to today, in any tracked file, is a finding unless it is listed
+#  below as deliberate -- an illustration, or a test date chosen for a
+#  property of the calendar. A date written without a year is read in
+#  every year of the window, so "6 October" is caught as surely as
+#  "2026-10-06".
+#
+#  The window starts at the repository's first month, not at the first
+#  real sync, because naming that day here would publish it.
+
+REAL_WINDOW_START = date(2026, 9, 1)
+
+_FULL_MONTHS = (
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+)
+_SHORT_MONTHS = {
+    "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "Jun": 6, "Jul": 7, "Aug": 8,
+    "Sep": 9, "Sept": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}
+MONTH_NUMBER = {name: index for index, name in enumerate(_FULL_MONTHS, 1)}
+MONTH_NUMBER.update({name.lower(): number for name, number in _SHORT_MONTHS.items()})
+# Full names in any case, because a test name spells "30_november";
+# abbreviations only capitalised, because "may" and "mar" are words.
+_MONTH = "(?:(?i:" + "|".join(_FULL_MONTHS) + ")|" + "|".join(sorted(_SHORT_MONTHS, key=len, reverse=True)) + ")"
+
+DATE_SHAPES = [
+    # 2026-10-06, and 20261006 as Flex writes it.
+    ("ymd", re.compile(r"(?<![\d.])(20\d\d)-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?!\d)")),
+    # date(2026, 10, 6) and datetime(2026, 10, 6, ...).
+    ("ymd", re.compile(r"\bdate(?:time)?\(\s*(20\d\d)\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\b")),
+    # 6 October, 6 Oct 2026, 30_november.
+    ("dmy", re.compile(rf"(?<![\d.:])(\d{{1,2}})(?:st|nd|rd|th)?[ _]({_MONTH})(?![A-Za-z])(?:,?[ _](20\d\d))?")),
+    # October 6, Oct 6, 2026.
+    ("mdy", re.compile(rf"(?<![A-Za-z])({_MONTH})[ _](\d{{1,2}})(?:st|nd|rd|th)?(?![\d:])(?:,?[ _](20\d\d))?")),
+]
+
+# Deliberate dates, per file. `YYYY-MM-DD` for a date written with its
+# year, `--MM-DD` for one written without. Each entry must still be
+# found, or it is reported as stale: an allowance outliving the date it
+# was for is a hole waiting for a real one.
+DATE_ALLOWLIST: dict[str, set[str]] = {
+    # Illustrations of how a range reads and where a boundary falls.
+    "README.md": {"--10-06", "--09-30", "--10-01", "2026-09-15"},
+    "backend/ad_journal/services/ranges.py": {"--10-06", "--09-29", "--10-05"},
+    "frontend/src/components/RangeSelector.jsx": {"--10-06"},
+    "frontend/src/format.js": {"--10-06"},
+    # A calendar fact: the month that begins on a Sunday.
+    "frontend/src/components/Panels.jsx": {"2026-11-01"},
+    # Test dates chosen for the calendar's shape: a month that begins on
+    # a Thursday, a week across two months, a Saturday, a Sunday.
+    "tests/test_calendar.py": {
+        "2026-09-01", "2026-09-28", "2026-09-30", "2026-10-01", "2026-10-02",
+        "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08",
+        "2026-10-11", "2026-10-12", "2026-10-13", "2026-10-14", "2026-10-15",
+        "2026-10-16", "2026-10-17", "2026-10-19", "2026-10-22", "2026-10-26",
+        "2026-10-30", "2026-10-31", "2026-11-01",
+        "--09-28", "--09-30", "--10-05", "--10-07", "--10-08",
+    },
+    # Each preset's period around a chosen day, and the boundaries
+    # either side of local midnight.
+    "tests/test_ranges.py": {
+        "2026-09-01", "2026-09-28", "2026-09-30", "2026-10-01", "2026-10-04",
+        "2026-10-05", "2026-10-06", "2026-10-11", "2026-10-31", "2026-11-20",
+        "2026-12-01", "2026-12-31", "2028-01-01",
+        "--09-28", "--09-30", "--10-01", "--10-04", "--10-06",
+    },
+    "tests/test_journal_days.py": {"2026-10-06", "2026-10-07", "2026-10-08"},
+}
+
+# Holds the allowlist, so it is the one file that names these dates.
+DATE_SELF = {"tools/audit.py"}
+DATE_SKIP_SUFFIXES = {".lock", ".woff2"}
+DATE_SKIP_FILES = {"frontend/package-lock.json"}
+
+
+def dates_from(line: str, today: date) -> list[tuple[str, bool]]:
+    """Each date in this line from the window's start on, as an allowlist
+    key, and whether it has been reached: a date still to come cannot
+    have been traded on, but a deliberate one is listed before it
+    arrives, so the audit does not start failing on the day it does."""
+    found: list[tuple[str, bool]] = []
+    for kind, shape in DATE_SHAPES:
+        for groups in shape.findall(line):
+            if kind == "ymd":
+                year, month, day = int(groups[0]), int(groups[1]), int(groups[2])
+            elif kind == "dmy":
+                day, month = int(groups[0]), MONTH_NUMBER[groups[1].lower()]
+                year = int(groups[2]) if groups[2] else None
+            else:
+                month, day = MONTH_NUMBER[groups[0].lower()], int(groups[1])
+                year = int(groups[2]) if groups[2] else None
+            candidates = []
+            for candidate in ([year] if year else range(REAL_WINDOW_START.year, today.year + 1)):
+                try:
+                    when = date(candidate, month, day)
+                except ValueError:
+                    continue
+                if when >= REAL_WINDOW_START:
+                    candidates.append(when)
+            if candidates:
+                key = candidates[0].isoformat() if year else f"--{month:02d}-{day:02d}"
+                found.append((key, any(when <= today for when in candidates)))
+    return found
+
+
+def check_dates_in_real_window() -> None:
+    """No tracked file names a day the application may have been used on."""
+    today = datetime.now(UTC).date()
+    scanned = 0
+    hits: list[str] = []
+    used: set[tuple[str, str]] = set()
+    for path in tracked():
+        relative = path.relative_to(REPO).as_posix()
+        if (
+            relative in DATE_SELF
+            or relative in DATE_SKIP_FILES
+            or path.suffix.lower() in DATE_SKIP_SUFFIXES
+            or not path.is_file()
+            or path.stat().st_size > 2_000_000
+        ):
+            continue
+        scanned += 1
+        allowed = DATE_ALLOWLIST.get(relative, set())
+        for number, line in enumerate(read(path).splitlines(), 1):
+            for key, reached in dates_from(line, today):
+                if key in allowed:
+                    used.add((relative, key))
+                elif reached:
+                    hits.append(f"{relative}:{number} (a date in the window)")
+
+    floor(scanned, 40, "files")
+    stale = sorted(
+        f"{relative}: {key}"
+        for relative, keys in DATE_ALLOWLIST.items()
+        for key in keys
+        if (relative, key) not in used
+    )
+    for hit in hits:
+        print(f"        {hit}")
+    for entry in stale:
+        print(f"        stale allowance {entry}")
+    report(
+        not hits and not stale,
+        "dates in the real window",
+        f"{scanned} files scanned, window {REAL_WINDOW_START.isoformat()} to today",
+    )
+
+
 CHECKS: list[tuple[str, Callable[[], None]]] = [
     ("contamination", check_contamination),
     ("local paths", check_local_paths),
@@ -776,6 +934,7 @@ CHECKS: list[tuple[str, Callable[[], None]]] = [
     ("history clean", check_history_clean),
     ("credential shapes", check_credential_shapes),
     ("commit metadata", check_commit_metadata),
+    ("dates in the real window", check_dates_in_real_window),
     ("routes", check_routes),
 ]
 

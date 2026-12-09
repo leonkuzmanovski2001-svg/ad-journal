@@ -379,9 +379,9 @@ def test_with_a_same_verdict_work_carries_over_by_execution_id(journal) -> None:
     def work(by_id):
         def inner(session):
             intent_id = arm(session)
-            from_tws(session, captured("0000e0d5.65a1b2c3.01.01", OPEN, "BOT"))
+            from_tws(session, captured("ZZ-EXEC-0001.01", OPEN, "BOT"))
             done = from_statement(
-                session, [flex("0000e0d5.65a1b2c3.01.01", OPEN + timedelta(minutes=5), "BOT")], DAY, DAY, by_id=by_id
+                session, [flex("ZZ-EXEC-0001.01", OPEN + timedelta(minutes=5), "BOT")], DAY, DAY, by_id=by_id
             )
             session.expire_all()
             return done, session.get(Intent, intent_id).trade_id
@@ -394,9 +394,9 @@ def test_with_a_same_verdict_work_carries_over_by_execution_id(journal) -> None:
 
 def test_without_a_same_verdict_the_id_alone_matches_nothing(journal) -> None:
     def work(session):
-        from_tws(session, captured("0000e0d5.65a1b2c3.01.01", OPEN, "BOT"))
+        from_tws(session, captured("ZZ-EXEC-0001.01", OPEN, "BOT"))
         return from_statement(
-            session, [flex("0000e0d5.65a1b2c3.01.01", OPEN + timedelta(minutes=5), "BOT")], DAY, DAY, by_id=False
+            session, [flex("ZZ-EXEC-0001.01", OPEN + timedelta(minutes=5), "BOT")], DAY, DAY, by_id=False
         )
 
     assert journal(work)["unconfirmed"] == 1
@@ -451,7 +451,7 @@ def test_the_exec_id_check_ignores_provisional_fills(every_dialect_async, journa
     """A provisional fill carries TWS's own ID: a check that read it would
     find every captured fill under it and call the IDs the SAME."""
     capture, verdict = tmp_path / "capture.json", tmp_path / "verdict.json"
-    raw, fill = captured("0000e0d5.65a1b2c3.01.01", OPEN, "BOT")
+    raw, fill = captured("ZZ-EXEC-0001.01", OPEN, "BOT")
     exec_ids.write_json(capture, {"fills": {raw: fill}})
     journal(lambda session: from_tws(session, (raw, fill)))
 

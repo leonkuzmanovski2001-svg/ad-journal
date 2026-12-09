@@ -4,8 +4,9 @@ services.exec_ids judges the fills the desktop app captured from TWS
 against the stored executions after every Activity sync that succeeds.
 These hold what the verdict means -- SAME only when every covered fill
 is under its own ID, DIFFERENT on any fill under another -- which fills
-count, that a final verdict stops being recomputed, that it is shown
-once, and that no ID, contract or price leaves the capture file.
+count, that a verdict is final only on enough fills across enough days,
+that a final verdict stops being recomputed, that it is shown once, and
+that no ID, contract or price leaves the capture file.
 """
 
 from __future__ import annotations
@@ -45,6 +46,16 @@ def fill(exec_id: str, at: datetime = AT, conid: str = "C1", shares: float = 2, 
 
 def row(exec_id: str, at: datetime = AT, conid: str = "C1", quantity: float = 2, price: float = 1.5) -> Stored:
     return Stored(exec_id=exec_id, at=at, conid=conid, quantity=quantity, price=price)
+
+
+def evidence(count: int = exec_ids.MIN_FINAL_FILLS, days: int = exec_ids.MIN_FINAL_DAYS):
+    """`count` matching fills spread over `days` days before TODAY: the
+    captured fills, and the stored rows that carry their IDs."""
+    fills = [
+        fill(f"ZZ-EXEC-E{i:03d}", at=AT + timedelta(days=i % days), conid=f"ZZ-CONID-E{i}")
+        for i in range(count)
+    ]
+    return fills, [row(f.exec_id, at=f.at, conid=f.conid) for f in fills]
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -147,7 +158,7 @@ def test_the_first_capture_format_is_read_too() -> None:
 #  In words, and only counts
 # ══════════════════════════════════════════════════════════════════════
 
-SECRET_LOOKING = ("0000e0d5.65a1b2c3.01.01", "ZZ-CONID-777", "123.4567")
+SECRET_LOOKING = ("ZZ-EXEC-0001.01", "ZZ-CONID-777", "123.4567")
 
 
 def _capture_of(*fills: Fill) -> dict:
@@ -168,25 +179,80 @@ def _capture_of(*fills: Fill) -> dict:
         ([], INCONCLUSIVE),
     ],
 )
-def test_the_words_carry_no_id_contract_or_price(stored, word) -> None:
+@pytest.mark.parametrize("enough", [True, False], ids=["final", "so-far"])
+def test_the_words_carry_no_id_contract_or_price(stored, word, enough) -> None:
     captured = fill(SECRET_LOOKING[0], conid=SECRET_LOOKING[1], price=123.4567)
-    verdict = judge([captured], stored, NY, TODAY)
+    padding, padding_rows = evidence() if enough and stored else ([], [])
+    verdict = judge([captured, *padding], stored + padding_rows, NY, TODAY)
     assert verdict["verdict"] == word
-    said = exec_ids.describe(verdict, _capture_of(captured))
+    said = exec_ids.describe(verdict, _capture_of(captured, *padding))
     text = json.dumps([said, verdict])
     for value in SECRET_LOOKING:
         assert value not in text
     assert said["line"].startswith("Exec-ID check:")
-    assert said["final"] is (word != INCONCLUSIVE)
+    assert said["final"] is (enough and word != INCONCLUSIVE)
 
 
 def test_the_words_say_which_way_it_went() -> None:
-    same = exec_ids.describe(judge([fill("A")], [row("A")], NY, TODAY), None)
+    fills, stored = evidence()
+    same = exec_ids.describe(judge(fills, stored, NY, TODAY), None)
     assert "name fills the same way" in same["title"] and "SAME" in same["line"]
     assert "agreed with the statement's to the second" in same["detail"]
-    different = exec_ids.describe(judge([fill("A")], [row("B")], NY, TODAY), None)
+    different = exec_ids.describe(judge([*fills, fill("A")], [*stored, row("B")], NY, TODAY), None)
     assert "do not name fills the same way" in different["title"]
     assert "would be guessing" in different["detail"]
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Final only on enough evidence
+# ══════════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize(
+    "count,days,final",
+    [
+        (exec_ids.MIN_FINAL_FILLS, exec_ids.MIN_FINAL_DAYS, True),
+        (exec_ids.MIN_FINAL_FILLS - 1, exec_ids.MIN_FINAL_DAYS, False),
+        (exec_ids.MIN_FINAL_FILLS, exec_ids.MIN_FINAL_DAYS - 1, False),
+        (exec_ids.MIN_FINAL_FILLS * 3, 1, False),
+        (1, 1, False),
+    ],
+)
+@pytest.mark.parametrize("word", [SAME, DIFFERENT])
+def test_a_verdict_is_final_only_on_enough_fills_across_enough_days(count, days, final, word) -> None:
+    fills, stored = evidence(count, days)
+    if word == DIFFERENT:
+        # The first fill is in the statement under another ID.
+        stored[0] = row("ZZ-EXEC-OTHER", at=fills[0].at, conid=fills[0].conid)
+    verdict = judge(fills, stored, NY, TODAY)
+    assert verdict["verdict"] == word
+    assert (verdict["covered"], verdict["days"]) == (count, days)
+    assert exec_ids.is_final(verdict) is final
+    said = exec_ids.describe(verdict, None)
+    assert said["final"] is final
+    if not final:
+        assert said["title"] == "Exec-ID check: not decided yet."
+        assert said["line"].startswith(f"Exec-ID check: {word} so far")
+        assert "runs again after the next sync" in said["detail"]
+        assert "has stopped" not in said["detail"]
+
+
+def test_a_stored_final_flag_without_the_evidence_is_not_final() -> None:
+    """A verdict file recorded under the old rule -- final on one fill --
+    is held to the new one: the flag is never read, the counts are."""
+    recorded = {"verdict": SAME, "covered": 1, "days": 1, "final": True}
+    assert not exec_ids.is_final(recorded)
+
+
+def test_an_inconclusive_verdict_is_never_final_however_much_evidence() -> None:
+    """Enough fills over enough days, but one found neither way: the
+    question is still open, so the comparison keeps running."""
+    fills, stored = evidence(exec_ids.MIN_FINAL_FILLS * 3, exec_ids.MIN_FINAL_DAYS + 1)
+    verdict = judge([*fills, fill("ZZ-EXEC-LOST", conid="ZZ-CONID-LOST")], stored, NY, TODAY)
+    assert verdict["verdict"] == INCONCLUSIVE
+    assert exec_ids.enough_evidence(verdict)
+    assert not exec_ids.is_final(verdict)
+    assert not exec_ids.is_final({"verdict": INCONCLUSIVE, "covered": 99, "days": 9, "final": True})
 
 
 def test_a_capture_with_no_verdict_yet_is_a_line_and_no_message() -> None:
@@ -255,16 +321,37 @@ def test_the_compare_finds_fills_by_id_and_by_day_on_each_database(
     assert _after(every_dialect_async, capture, verdict)["verdict"] == DIFFERENT
 
 
-def test_a_final_verdict_is_not_recomputed(tmp_path: Path) -> None:
+def _seed_evidence(url: str) -> list[Fill]:
+    fills, _ = evidence()
+    asyncio.run(_seed(url, [_execution(f.exec_id, f.at, conid=f.conid) for f in fills]))
+    return fills
+
+
+def test_a_verdict_short_of_the_evidence_is_recomputed(tmp_path: Path) -> None:
+    """SAME on one fill is recorded, not final, and compared again."""
     capture, verdict = tmp_path / "capture.json", tmp_path / "verdict.json"
     url = f"sqlite+aiosqlite:///{(tmp_path / 'j.db').as_posix()}"
     asyncio.run(_seed(url, [_execution("A", AT)]))
     exec_ids.write_json(capture, _capture_of(fill("A")))
+    first = _after(url, capture, verdict)
+    assert first["verdict"] == SAME and first["final"] is False
+    fills, _ = evidence()
+    asyncio.run(_seed(url, [_execution("A", AT), *(_execution(f.exec_id, f.at, conid=f.conid) for f in fills)]))
+    exec_ids.write_json(capture, _capture_of(fill("A"), *fills))
+    again = _after(url, capture, verdict)
+    assert again["verdict"] == SAME and again["final"] is True
+
+
+def test_a_final_verdict_is_not_recomputed(tmp_path: Path) -> None:
+    capture, verdict = tmp_path / "capture.json", tmp_path / "verdict.json"
+    url = f"sqlite+aiosqlite:///{(tmp_path / 'j.db').as_posix()}"
+    fills = _seed_evidence(url)
+    exec_ids.write_json(capture, _capture_of(*fills))
     assert _after(url, capture, verdict)["final"] is True
     before = verdict.read_bytes()
 
     # A later capture that would say otherwise changes nothing.
-    exec_ids.write_json(capture, _capture_of(fill("A"), fill("Z", conid="C9")))
+    exec_ids.write_json(capture, _capture_of(*fills, fill("Z", conid="C9")))
     assert _after(url, capture, verdict) is None
     assert verdict.read_bytes() == before
 
@@ -279,9 +366,10 @@ def test_a_final_verdict_stops_the_compare_but_not_the_capture(tmp_path: Path) -
 
     capture, verdict = tmp_path / "capture.json", tmp_path / "verdict.json"
     url = f"sqlite+aiosqlite:///{(tmp_path / 'j.db').as_posix()}"
-    asyncio.run(_seed(url, [_execution("A", AT)]))
-    exec_ids.write_json(capture, _capture_of(fill("A")))
+    fills = _seed_evidence(url)
+    exec_ids.write_json(capture, _capture_of(*fills))
     assert _after(url, capture, verdict)["verdict"] == SAME
+    assert exec_ids.is_final(exec_ids.read_json(verdict))
     recorded = verdict.read_bytes()
 
     later = datetime(2031, 3, 20, 15, tzinfo=UTC)
@@ -375,10 +463,11 @@ def test_a_sync_that_succeeds_records_the_verdict_and_the_app_shows_it_once(
     with _journal(tmp_path, **paths) as client:
         assert _sync(client, WITH_EP)["status"] == "ok"
         check = client.get("/api/sync/status").json()["exec_id_check"]
-        assert check["verdict"] == SAME and check["final"] is True and check["seen"] is False
+        # One statement's fills: SAME, and short of the evidence to be final.
+        assert check["verdict"] == SAME and check["final"] is False and check["seen"] is False
         assert client.post("/api/sync/exec-ids/seen").status_code == 204
         check = client.get("/api/sync/status").json()["exec_id_check"]
-        assert check["seen"] is True and check["line"].startswith("Exec-ID check: SAME")
+        assert check["seen"] is True and check["line"].startswith("Exec-ID check: SAME so far")
 
     written = Path(paths["exec_id_verdict_path"]).read_text(encoding="utf-8")
     for f in fills:

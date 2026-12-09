@@ -181,6 +181,7 @@ def reads_a_configuration_file(source: str) -> bool:
 # Modules that read a configuration file and have been checked. Each
 # either strips comments, or is exempt with a reason.
 COMMENT_SAFE = {
+    "test_desktop.py": "copies alembic.ini into a throwaway app folder; it never reads it",
     "test_database_log.py": "uses reading.command_arguments for the settings",
     "test_dependency_lock.py": "uses dockerfile_run_commands, from round five",
     "test_contamination_scanner.py": (

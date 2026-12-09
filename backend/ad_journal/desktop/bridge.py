@@ -18,6 +18,12 @@ from it; the page never holds it. A browser tab has no bridge and so
 no Sync button -- the secret is what keeps a session alone from
 spending the day's statement, and handing it to page script would end
 that.
+
+Each method the page may call first asks the window where it is, and
+answers nothing unless the window is on the app's own address: a link
+followed, or a redirect, to any other page must not find a bridge that
+syncs, captures or hands back the last result
+(tests/test_desktop.py::test_the_bridge_answers_only_the_apps_own_page).
 """
 
 from __future__ import annotations
@@ -26,7 +32,9 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -37,6 +45,27 @@ from ad_journal.security.dependencies import SESSION_COOKIE_NAME
 # is the ceiling the server applies; this only stops the window waiting
 # for ever on a server that has gone away.
 _SYNC_TIMEOUT_MARGIN_SECONDS = 120.0
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port)
+    except ValueError:
+        return None
+
+
+def _only_on_the_apps_page(method):
+    """Nothing, unless the window is showing the app's own base URL."""
+
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        if not self._on_the_apps_page():
+            self._log.warning("bridge call refused: the window is not on the app's page")
+            return None
+        return method(self, *args, **kwargs)
+
+    return guarded
 
 
 class Bridge:
@@ -67,6 +96,22 @@ class Bridge:
 
     def _attach(self, window) -> None:
         self._window = window
+
+    def _on_the_apps_page(self) -> bool:
+        """Whether the window's current URL is on the app's base URL:
+        the same scheme, host and port. No window, or a window that
+        cannot say where it is, is not."""
+        if self._window is None:
+            return False
+        try:
+            current = self._window.get_current_url()
+        except Exception as exc:  # the class only
+            self._log.warning("could not read the window's address: %s", type(exc).__name__)
+            return False
+        if not isinstance(current, str) or not current:
+            return False
+        ours = _origin(self._base_url)
+        return ours is not None and _origin(current) == ours
 
     def _cookies(self) -> dict[str, str]:
         """The page's session cookie, read from the window's browser.
@@ -153,6 +198,7 @@ class Bridge:
 
     # ── what the page may call ──────────────────────────────────────────
 
+    @_only_on_the_apps_page
     def last_result(self) -> dict | None:
         """The last Sync result, for the rail to open again."""
         if self._last_result is None and self._result_path is not None:
@@ -162,11 +208,13 @@ class Bridge:
                 return None
         return self._last_result
 
-    def sync(self) -> dict:
+    @_only_on_the_apps_page
+    def sync(self) -> dict | None:
         """Capture from TWS now and take it into the journal; then the
-        Flex sync, unless today's has already received its statement; then
-        where the TWS fills stand. Say what each did, and what did not
-        sync."""
+        Activity sync, unless today a sync succeeded and its statement
+        covered through the last trading day, or today's latest run was
+        refused as a cached copy (services.autosync); then where the TWS
+        fills stand. Say what each did, and what did not sync."""
         self._log.info("sync requested from the window")
         capture = None
         self._last_ingest = None
@@ -234,12 +282,16 @@ class Bridge:
         )
         return (response.status_code, body if isinstance(body, dict) else None)
 
+    @_only_on_the_apps_page
     def auto_sync(self) -> dict | None:
-        """Sync if the server says one is due today; otherwise nothing.
+        """Sync if the server says one is due now; otherwise nothing.
 
-        Asked once each time the window opens. Whether it is due -- after
-        11:00, once a day, never after any run today -- is decided by the
-        server from the runs it has recorded (services.autosync).
+        Asked each time the window opens. Whether it is due is decided by
+        the server from the runs it has recorded (services.autosync): not
+        before 11:00 in DISPLAY_TIMEZONE, and then unless today a sync
+        succeeded and its statement covered through the last trading day,
+        or today's latest run was refused as a cached copy. Any other
+        failure blocks nothing, so the next opening tries again.
         """
         try:
             with self._client(15.0) as client:
@@ -256,5 +308,7 @@ class Bridge:
             return None
         self._log.info("auto-sync due; syncing")
         said = self.sync()
+        if said is None:
+            return None
         said["title"] = f"On opening: {said['title']}"
         return self._keep(said)

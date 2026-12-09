@@ -114,6 +114,11 @@ ENGINE_MARKERS = (
 # each with the reason. An entry here is a statement about coverage,
 # not an exemption from thinking about it.
 SINGLE_DIALECT = {
+    "test_data_confinement.py": (
+        "Starts the real server against a throwaway SQLite file to show "
+        "where it writes its data files; the confinement is in config, "
+        "before any database, and no query in it differs by dialect."
+    ),
     "test_desktop.py": (
         "Starts the desktop launcher's server against a throwaway SQLite "
         "file to read which addresses it listens on, whether a second "

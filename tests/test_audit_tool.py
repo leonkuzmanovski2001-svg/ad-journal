@@ -419,6 +419,41 @@ def plant_personal_commit_metadata(repo: Path) -> None:
     )
 
 
+def _a_reached_day():
+    """A day inside the window whatever day the suite runs on: three
+    days ago, which is never before the window's start."""
+    from datetime import UTC, datetime, timedelta
+
+    return (datetime.now(UTC) - timedelta(days=3)).date()
+
+
+def plant_iso_date_in_window(repo: Path) -> None:
+    """A dated note about real use, the way the hand scrub kept finding them."""
+    _append(repo, "README.md", f"\nMeasured against the live service on {_a_reached_day().isoformat()}.\n")
+
+
+def plant_yearless_date_in_a_test_name(repo: Path) -> None:
+    """A day and a spelled-out month in a test name: no year, and still a day."""
+    day = _a_reached_day()
+    month = day.strftime("%B").lower()
+    _append(repo, "tests/test_audit_tool.py", f"\n\ndef test_the_{day.day}_{month}_sync() -> None:\n    pass\n")
+
+
+def plant_python_date_in_window(repo: Path) -> None:
+    day = _a_reached_day()
+    _append(repo, "tests/test_autosync.py", f"\nREAL_DAY = date({day.year}, {day.month}, {day.day})\n")
+
+
+def plant_stale_date_allowance(repo: Path) -> None:
+    """The illustration an allowance was for, gone; the allowance left."""
+    # Assembled, so this file does not itself name the date.
+    illustration = " ".join(["1", "November", str(2026)])
+    panels = repo / "frontend" / "src" / "components" / "Panels.jsx"
+    text = panels.read_text(encoding="utf-8")
+    assert illustration in text, "the allowlisted illustration is not where this test expects it"
+    panels.write_text(text.replace(illustration, "the first of a month"), encoding="utf-8")
+
+
 VIOLATIONS = [
     ("local paths", plant_local_path),
     ("exception text", plant_exception_text),
@@ -434,6 +469,10 @@ VIOLATIONS = [
     ("local paths", plant_two_paths_on_one_line),
     ("tracked file count", plant_too_many_vendored_assets),
     ("commit metadata", plant_personal_commit_metadata),
+    ("dates in the real window", plant_iso_date_in_window),
+    ("dates in the real window", plant_yearless_date_in_a_test_name),
+    ("dates in the real window", plant_python_date_in_window),
+    ("dates in the real window", plant_stale_date_allowance),
 ]
 
 

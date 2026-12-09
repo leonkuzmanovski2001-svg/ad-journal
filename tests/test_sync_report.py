@@ -30,7 +30,7 @@ from ad_journal.db.models import Execution
 from ad_journal.desktop.bridge import Bridge
 from ad_journal.desktop.words import SKIP_WORDS, build_report
 from ad_journal.flex.provisional import COVERED, NO_CONTRACT, NO_SIDE, UNREADABLE, ingest_capture
-from conftest import TEST_SYNC_SECRET
+from conftest import TEST_SYNC_SECRET, AppWindow
 from dialects import every_dialect_async  # noqa: F401 -- a fixture
 from test_capture import Recorder
 from test_expirations import _Serves
@@ -373,6 +373,7 @@ def bridge(tmp_path: Path, server: Server, capture) -> tuple[Bridge, Recorder]:
     log.propagate = False
     made = Bridge("http://127.0.0.1:9", lambda: "s", 1, log, capture=capture,
                   result_path=tmp_path / "data" / "last_sync_result.json")
+    made._attach(AppWindow())
     made._transport = httpx.MockTransport(server)
     return made, recorder
 

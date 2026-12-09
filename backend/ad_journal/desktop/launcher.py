@@ -5,9 +5,12 @@
 One launcher, in order:
 
 1. rebuilds frontend/dist when any of its sources is newer than it;
-2. reuses a server already answering /healthz on 127.0.0.1:PORT, or
-   starts uvicorn from the project's .venv with no console window,
-   bound to 127.0.0.1 and nothing else, and waits for /healthz;
+2. writes a fresh nonce to data/, and reuses a server on 127.0.0.1:PORT
+   only if it echoes that nonce from /healthz -- proof that it is this
+   application, run from this repository; anything else on the port is
+   refused. Otherwise it starts uvicorn from the project's .venv with no
+   console window, bound to 127.0.0.1 and nothing else, and waits for
+   the same echo;
 3. opens a pywebview window on it, with a bridge the page can ask to
    sync (see `bridge`);
 4. while the window is open, captures TWS's fills when TWS is running,
@@ -26,8 +29,10 @@ Enforced by tests/test_desktop.py.
 from __future__ import annotations
 
 import argparse
+import hmac
 import logging
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -38,6 +43,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import httpx
+
+from ad_journal.api.routes.health import LAUNCH_NONCE_FILE, LAUNCH_NONCE_HEADER
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
@@ -178,6 +185,36 @@ def healthy(port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def write_launch_nonce(data_dir: Path) -> str:
+    """A fresh nonce in data/, for the server to echo. New at every
+    launch, so a server that answers with it has read this repository's
+    data/ folder since this launcher started."""
+    nonce = secrets.token_hex(16)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / LAUNCH_NONCE_FILE).write_text(nonce, encoding="ascii")
+    return nonce
+
+
+def answers_as_this_app(port: int, nonce: str, timeout: float = 1.0) -> bool:
+    """Whether the server on 127.0.0.1:port echoes this launch's nonce.
+
+    /healthz answering `{"status": "ok"}` proves only that something
+    shaped like this application is listening -- another checkout of it,
+    or anything that copies the reply. The echo proves it reads the
+    nonce this launcher just wrote.
+    """
+    try:
+        response = httpx.get(
+            f"http://{HOST}:{port}/healthz",
+            headers={LAUNCH_NONCE_HEADER: nonce},
+            timeout=timeout,
+        )
+    except httpx.HTTPError:
+        return False
+    echoed = response.headers.get(LAUNCH_NONCE_HEADER, "")
+    return response.status_code == 200 and hmac.compare_digest(echoed.encode(), nonce.encode())
+
+
 def port_taken(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.5)
@@ -194,14 +231,17 @@ def start_server(
     log_path: Path | None = None,
     wait_seconds: float = 60.0,
     migrate: bool = False,
+    data_dir: Path | None = None,
 ) -> tuple[subprocess.Popen | None, bool]:
     """(the process started, or None; whether a running server was reused).
 
-    A server already answering /healthz is reused, whoever started it,
-    so opening the app twice does not start two. A port answered by
-    something else is refused rather than shared.
+    A server that echoes this launch's nonce is reused, whoever started
+    it, so opening the app twice does not start two. Anything else on
+    the port -- another program, or this application from another
+    folder -- is refused rather than shared.
     """
-    if healthy(port):
+    nonce = write_launch_nonce(data_dir or repo / "data")
+    if answers_as_this_app(port, nonce):
         log.info("reusing the server already running on %s:%s", HOST, port)
         return None, True
     if port_taken(port):
@@ -234,7 +274,7 @@ def start_server(
             raise LauncherError(
                 "The server stopped while starting. data/desktop-server.log says why."
             )
-        if healthy(port):
+        if answers_as_this_app(port, nonce):
             log.info("server up after %.1f s", wait_seconds - (deadline - time.monotonic()))
             return process, False
         time.sleep(0.25)

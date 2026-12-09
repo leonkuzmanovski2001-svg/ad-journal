@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import secrets
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # An argon2 encoded hash always begins with this. Anything else in
@@ -30,6 +31,43 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ARGON2_PREFIX = "$argon2"
 
 MIN_SESSION_SECRET_LENGTH = 32
+
+
+# The repository this code runs from: backend/ad_journal/config.py is two
+# levels below it. In the container that is /app, which uvicorn's
+# --app-dir puts first on the path. Files the application writes on its
+# own -- the kept statement, the TWS capture, the exec-ID verdict -- go
+# under its data/ folder and nowhere else, wherever the process was
+# started from. Read at call time, so the suite can point it at a
+# throwaway directory; nothing in the environment can.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_ROOT = REPO_ROOT / "data"
+
+# The settings confined to DATA_ROOT, by their environment names.
+DATA_PATH_SETTINGS = {
+    "flex_statement_archive": "FLEX_STATEMENT_ARCHIVE",
+    "exec_id_capture_path": "EXEC_ID_CAPTURE_PATH",
+    "exec_id_verdict_path": "EXEC_ID_VERDICT_PATH",
+}
+
+
+def resolve_data_path(raw: str) -> str:
+    """A data path, absolute: a relative one is read against the
+    repository, never the working directory. Empty stays empty -- that
+    is how each of these is turned off."""
+    if not raw:
+        return ""
+    path = Path(raw)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    return str(path.resolve(strict=False))
+
+
+def inside_data_root(value: str) -> bool:
+    """Whether a resolved data path is a file below DATA_ROOT."""
+    root = DATA_ROOT.resolve(strict=False)
+    path = Path(value).resolve(strict=False)
+    return path != root and path.is_relative_to(root)
 
 
 class ConfigurationError(RuntimeError):
@@ -152,6 +190,13 @@ class Settings(BaseSettings):
     # measurement off.
     exec_id_capture_path: str = "./data/tws_fills_capture.json"
     exec_id_verdict_path: str = "./data/exec_id_verdict.json"
+
+    @field_validator(*DATA_PATH_SETTINGS, mode="after")
+    @classmethod
+    def _against_the_repository(cls, value: str) -> str:
+        # Resolved here, so every reader gets the same file whatever the
+        # working directory; refused in `_problems` if it is not in data/.
+        return resolve_data_path(value)
 
     # ── Derived ───────────────────────────────────────────────────────
 
@@ -332,6 +377,17 @@ def _problems(s: Settings) -> list[str]:
     ):
         if not low <= value <= high:
             out.append(f"{name} must be between {low} and {high}.")
+
+    # ── Files the application writes ──────────────────────────────────
+    for field, name in DATA_PATH_SETTINGS.items():
+        value = getattr(s, field)
+        if value and not inside_data_root(value):
+            out.append(
+                f"{name} resolves outside the repository's data/ folder. "
+                "Relative paths are read against the repository, not the "
+                "working directory; give a path under data/, or leave it "
+                "empty to keep nothing."
+            )
 
     # ── Flex ──────────────────────────────────────────────────────────
     flex_url = urlsplit(s.ibkr_flex_base_url)

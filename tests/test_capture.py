@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import AppWindow
 from ad_journal.desktop import capture as capture_module
 from ad_journal.desktop.bridge import Bridge
 from ad_journal.desktop.capture import Capturer, TwsAnswer, TwsFill
@@ -191,12 +192,12 @@ def test_a_capture_keeps_the_fills_and_what_tws_said_of_its_clock(tmp_path: Path
     answer = TwsAnswer(
         server_time=NOW - timedelta(seconds=2),
         zone="US/Eastern",
-        fills=[tws_fill("0000e0d5.65a1b2c3.01.01"), tws_fill("0000e0d5.65a1b2c3.01.02")],
+        fills=[tws_fill("ZZ-EXEC-0001.01"), tws_fill("ZZ-EXEC-0001.02")],
     )
     assert capturer(tmp_path, log, answer=answer).run_once() == "captured"
     kept = exec_ids.read_json(tmp_path / "data" / "capture.json")
-    assert sorted(kept["fills"]) == ["0000e0d5.65a1b2c3.01.01", "0000e0d5.65a1b2c3.01.02"]
-    first = kept["fills"]["0000e0d5.65a1b2c3.01.01"]
+    assert sorted(kept["fills"]) == ["ZZ-EXEC-0001.01", "ZZ-EXEC-0001.02"]
+    first = kept["fills"]["ZZ-EXEC-0001.01"]
     assert first["time"] == (NOW - timedelta(hours=4)).isoformat()
     assert (first["conid"], first["shares"], first["price"]) == ("ZZ-CONID-55", 2.0, 1.25)
     assert kept["captures"][-1]["tws_zone"] == "US/Eastern"
@@ -226,7 +227,7 @@ def test_paper_fills_are_dropped(tmp_path: Path, logged) -> None:
 
 def test_the_log_carries_no_id_contract_or_account(tmp_path: Path, logged) -> None:
     log, recorder = logged
-    answer = TwsAnswer(NOW, "US/Eastern", [tws_fill("0000e0d5.65a1b2c3.01.01")])
+    answer = TwsAnswer(NOW, "US/Eastern", [tws_fill("ZZ-EXEC-0001.01")])
     capturer(tmp_path, log, answer=answer).run_once()
     text = "\n".join(recorder.lines)
     for value in ("0000e0d5", "ZZ-CONID-55", LIVE, "1.25"):
@@ -307,6 +308,7 @@ def test_sync_captures_first_then_runs_todays_flex_sync(tmp_path: Path, logged) 
     log, _ = logged
     seen: list[str] = []
     bridge = Bridge("http://127.0.0.1:9", lambda: "s", 1, log, capture=lambda: (bridge._ingest_capture(), "captured")[1])
+    bridge._attach(AppWindow())
     bridge._transport = _server(False, seen)
     said = bridge.sync()
     assert seen == [
@@ -325,6 +327,7 @@ def test_sync_skips_the_flex_sync_when_todays_has_run(tmp_path: Path, logged) ->
     log, _ = logged
     seen: list[str] = []
     bridge = Bridge("http://127.0.0.1:9", lambda: "s", 1, log, capture=lambda: (bridge._ingest_capture(), "captured")[1])
+    bridge._attach(AppWindow())
     bridge._transport = _server(True, seen)
     said = bridge.sync()
     assert "POST /api/sync/flex" not in seen
@@ -337,6 +340,7 @@ def test_sync_with_tws_closed_says_so_and_still_syncs(tmp_path: Path, logged) ->
     log, _ = logged
     seen: list[str] = []
     bridge = Bridge("http://127.0.0.1:9", lambda: "s", 1, log, capture=lambda: "no_tws")
+    bridge._attach(AppWindow())
     bridge._transport = _server(False, seen)
     said = bridge.sync()
     # The journal is still asked what the capture file holds.

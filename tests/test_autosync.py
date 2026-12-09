@@ -38,7 +38,7 @@ from ad_journal.services.autosync import (
     last_trading_day,
     todays,
 )
-from conftest import TEST_SYNC_SECRET
+from conftest import TEST_SYNC_SECRET, AppWindow
 from dialects import every_dialect_async  # noqa: F401 -- a fixture
 from test_capture import Recorder
 from test_expirations import _Serves
@@ -47,8 +47,8 @@ from test_ranges import journal_on
 from test_statement_clock import _flex, _journal
 
 BERLIN = ZoneInfo("Europe/Berlin")
-DAY = date(2026, 11, 17)  # a Tuesday
-MONDAY = date(2026, 11, 16)
+DAY = date(2031, 11, 18)  # a Tuesday
+MONDAY = date(2031, 11, 17)
 FLEX = {
     "ibkr_flex_token": SecretStr("ZZ-TEST-TOKEN"),
     "ibkr_flex_query_id": SecretStr("ZZ-TEST-QUERY"),
@@ -79,8 +79,8 @@ def rule(*runs: Run, now: datetime = at(14)) -> tuple[bool, str]:
 
 def test_the_last_trading_day_is_the_last_weekday_before_today() -> None:
     assert last_trading_day(DAY) == MONDAY
-    assert last_trading_day(date(2026, 11, 23)) == date(2026, 11, 20)  # Monday -> Friday
-    assert last_trading_day(date(2026, 11, 22)) == date(2026, 11, 20)  # Sunday -> Friday
+    assert last_trading_day(date(2031, 11, 24)) == date(2031, 11, 21)  # Monday -> Friday
+    assert last_trading_day(date(2031, 11, 23)) == date(2031, 11, 21)  # Sunday -> Friday
 
 
 def test_nothing_run_today_runs() -> None:
@@ -129,10 +129,10 @@ def test_a_success_that_ends_before_the_last_trading_day_runs_again() -> None:
 
 
 def test_today_is_the_display_zones_today() -> None:
-    """21:30 UTC on the 16th is 23:30 on the 16th in Berlin: yesterday.
-    And 23:30 UTC on the 16th is already the 17th there: today."""
-    yesterday = Run(datetime(2026, 11, 16, 21, 30, tzinfo=UTC), SyncStatus.OK, SyncErrorCode.NONE, MONDAY)
-    today = Run(datetime(2026, 11, 16, 23, 30, tzinfo=UTC), SyncStatus.OK, SyncErrorCode.NONE, MONDAY)
+    """21:30 UTC on the 17th is 22:30 on the 17th in Berlin: yesterday.
+    And 23:30 UTC on the 17th is already the 18th there: today."""
+    yesterday = Run(datetime(2031, 11, 17, 21, 30, tzinfo=UTC), SyncStatus.OK, SyncErrorCode.NONE, MONDAY)
+    today = Run(datetime(2031, 11, 17, 23, 30, tzinfo=UTC), SyncStatus.OK, SyncErrorCode.NONE, MONDAY)
     assert rule(yesterday, now=at(12)) == (True, NONE_TODAY)
     assert rule(today, now=at(12)) == (False, COVERED)
 
@@ -216,6 +216,7 @@ def window_over(client, tmp_path: Path) -> tuple[Bridge, list[str]]:
     log.handlers[:] = [Recorder()]
     log.propagate = False
     bridge = Bridge("http://127.0.0.1:9", lambda: TEST_SYNC_SECRET, 1, log, result_path=tmp_path / "r.json")
+    bridge._attach(AppWindow())
     bridge._transport = httpx.MockTransport(forward)
     return bridge, asked
 

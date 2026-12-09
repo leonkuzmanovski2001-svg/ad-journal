@@ -52,7 +52,7 @@ python tools/contamination/ci_fixture.py
 pytest
 ```
 
-Expect `1871 passed, 2 skipped` and exit 0. Anything else is a bug in
+Expect `1923 passed, 2 skipped` and exit 0. Anything else is a bug in
 this repository, not in your machine.
 
 The middle step is the one that is easy to miss and impossible to skip.
@@ -124,7 +124,9 @@ in both directions.
 | `FLEX_STATEMENT_TIMEZONE` | when Flex is set | — | IANA zone the statement's bare timestamps are written in. No default; the app refuses to start without it once `IBKR_FLEX_TOKEN` or `IBKR_FLEX_QUERY_ID` is set. Each sync requires the statement's `whenGenerated`, read in this zone, to fall between its own request and the statement's arrival, and ingests nothing otherwise. IBKR serves a cached copy for a repeated request; that predates the request and is refused too. |
 | `FLEX_OPTION_SESSION` | no | `America/New_York 09:30-16:15` | When this account's option fills can happen. Each sync refuses a statement whose option fills, read in `FLEX_STATEMENT_TIMEZONE`, fall outside it -- a check on the zone that a cached statement cannot defeat. Assumes US-listed equity options; revisit for a different account. |
 | `FLEX_OPTION_SESSION_TOLERANCE_MINUTES` | no | `15` | How far outside `FLEX_OPTION_SESSION` an option fill may fall. Wider catches only larger zone errors. |
-| `FLEX_STATEMENT_ARCHIVE` | no | `./data/last_statement.xml` | Where the most recently fetched statement of each query is kept, filed under the query's name (`last_statement.<name>.xml`) and overwritten only by that query's next fetch, for replaying with `python -m ad_journal.tools.replay_statement`. Holds trades and the account reference. Empty keeps nothing. |
+| `FLEX_STATEMENT_ARCHIVE` | no | `./data/last_statement.xml` | Where the most recently fetched statement of each query is kept, filed under the query's name (`last_statement.<name>.xml`) and overwritten only by that query's next fetch, for replaying with `python -m ad_journal.tools.replay_statement`. Holds trades and the account reference. Empty keeps nothing. Like the two below, a relative path is read against the repository, not the working directory, and a path that resolves anywhere but under the repository's `data/` refuses the start (tests/test_data_confinement.py). |
+| `EXEC_ID_CAPTURE_PATH` | no | `./data/tws_fills_capture.json` | The fills the desktop app captures from TWS. Under `data/`, as above. Empty turns the capture off. |
+| `EXEC_ID_VERDICT_PATH` | no | `./data/exec_id_verdict.json` | The execution-ID check's verdict. Under `data/`, as above. Empty turns the check off. |
 | `FLEX_BACKOFF_MAX_SECONDS` | no | `90` | Total wall-clock ceiling for one sync including all retry backoff. |
 | `FLEX_REQUEST_TIMEOUT_SECONDS` | no | `30` | Per-request timeout for the Flex HTTP client. |
 | `POSTGRES_USER` | no | `adjournal` | Compose only. Ignored when not using the bundled database. |
@@ -353,12 +355,18 @@ against those hashes too:
    `npm run build`, hidden. Without npm on the path it says so in its
    log and serves the old build.
    tests/test_desktop.py::test_dist_older_than_a_source_is_stale
-2. **Reuses a server already answering `/healthz`** on
+2. **Reuses a server only if it proves it is this app** on
    `127.0.0.1:8000` -- yours from a terminal, or another window's --
-   rather than starting a second, and refuses a port held by anything
-   else. `--port` picks another.
-   tests/test_desktop.py::test_a_running_server_is_reused_not_doubled
-   and tests/test_desktop.py::test_a_port_held_by_something_else_is_refused
+   rather than starting a second. At each launch it writes a fresh nonce
+   to `data/` and sends it to `/healthz`; a server of this repository
+   reads the same file and echoes it, and nothing else can. A port held
+   by anything that does not echo it -- another program, something that
+   copies the health answer, or this app run from another folder -- is
+   refused. `--port` picks another.
+   tests/test_desktop.py::test_a_running_server_is_reused_not_doubled,
+   tests/test_desktop.py::test_a_port_held_by_something_else_is_refused,
+   tests/test_desktop.py::test_something_that_copies_the_health_answer_is_refused
+   and tests/test_desktop.py::test_this_app_from_another_folder_is_not_reused
 3. **Otherwise brings the database up to date and starts uvicorn**:
    `alembic upgrade head`, hidden, then uvicorn from `.venv` with no
    window, bound to
@@ -399,7 +407,10 @@ harness runs -- `POST /api/sync/flex` with the session and
 `SYNC_SECRET` from `.env` and sends it itself: the page asks for a sync
 and never holds the secret, which is why a browser tab has no button
 (tests/test_desktop.py::test_the_page_sees_three_methods_and_no_secret): `sync`,
-`auto_sync` and `last_result`.
+`auto_sync` and `last_result`. Each answers nothing unless the window is
+on the app's own address -- the same scheme, host and port -- so a page
+the window was sent to cannot sync, capture or read the last result
+(tests/test_desktop.py::test_the_bridge_answers_only_the_apps_own_page).
 The result is shown in words, for every outcome a sync can have
 (tests/test_desktop.py::test_every_sync_outcome_has_words), source by
 source:
@@ -561,12 +572,16 @@ first time, and again only if it changes; dismissed, it stays as a line
 under the sync status in the rail, with the full words on hover. Before
 any verdict, the line says how many fills are captured and waiting.
 
-**The comparison stops; the capture does not.** SAME or DIFFERENT on at
-least one covered fill is final: the verdict is not recomputed after any
-later sync. Capturing goes on regardless, because the journal's
-provisional fills, below, come from it every day
+**Final on enough evidence; then the comparison stops, and the capture
+does not.** SAME or DIFFERENT is final only once it rests on at least
+ten covered fills across at least two trading days
+(tests/test_exec_ids.py::test_a_verdict_is_final_only_on_enough_fills_across_enough_days);
+short of that it is shown as "so far" and recomputed after every sync,
+as inconclusive is, and live fills are not matched by execution ID. A
+final verdict is not recomputed after any later sync. Capturing goes on
+regardless, because the journal's provisional fills, below, come from
+it every day
 (tests/test_exec_ids.py::test_a_final_verdict_stops_the_compare_but_not_the_capture).
-Inconclusive is recomputed after every sync until it is one of them.
 Delete the verdict file to measure again.
 
 `tools/verify_exec_ids.py` runs the same capture and judgement by hand.
@@ -1666,7 +1681,7 @@ was what most of this table said.
 | Following the range, opening the trades, the trade list by day, and the journal's day, in a browser | **not executed by the suite.** Checked by hand against a seeded SQLite database displayed in `America/New_York`: each preset drawing the calendar the section above describes, Day with its day outlined and no month arrows anywhere; every kind of panel opened -- two quadrants, a playbook, a state of mind, both sides of the signal comparison, an hour bar, a mistake on the Desk, a calendar day -- each listing the count and total its panel showed, with the chip naming it; the trade list's day headers and overview; the journal picker stopping at today, stepping back, opening a day from the list, and the server answering 422 for tomorrow. In Neon and Daylight. Nothing re-runs that check. |
 | The desktop window | **not executed by the suite.** The suite starts the launcher's server and reads its sockets, but opens no window. Opened by hand on Windows 11 (WebView2), against a running preview server, which the launcher reused: the page loaded and signed in, saw exactly `sync` and `auto_sync` on its bridge, called `auto_sync` on its own when it opened, and a sync from the bridge reached the server with the window's session cookie, read from WebView2 although it is HttpOnly; the window carried the AD icon; the launcher's log held neither the secret nor the cookie. A real sync against IBKR from the window has not been run: that spends the day's statement. Shortcuts are documented, not tested. |
 | The TWS capture against a real TWS | Run by hand against a live TWS, through `Capturer.run_once`: connected read-only, captured the day's fills, all in Flex's ID shape; TWS named `US/Eastern` in its execution times and its clock read within seconds of this machine's. The suite runs the capture against a fake ib_async that fails on any call outside the allowed four, and the real library against a port that is not TWS: tests/test_capture.py |
-| The execution-ID verdict on real fills | **not reached yet.** It needs an Activity sync that covers a day of captured fills. The judgement, its recording after a sync and its stopping are executed on fixtures: tests/test_exec_ids.py |
+| The execution-ID verdict on real fills | **SAME, verified on real fills.** An Activity sync that covered captured fills found every one under its own ID, naming the same contract, quantity and price, with none found only by its attributes and none found neither way, meeting the evidence a final verdict needs (at least ten fills across at least two trading days); the app recorded it as final. So a provisional trade's work carries over by execution ID. The judgement, its recording after a sync and its stopping are executed on fixtures: tests/test_exec_ids.py |
 | Flex Web Service over the real network | **executed by hand, not by the suite**, against the live service on one account, over three days. IBKR accepted the POST with the token in the body -- its published interface is a GET with query parameters, and the token was never moved into a URL -- and accepted an IP-restricted token from this machine. The only error code it returned was `1019`, not ready. What it showed about caching, generation time and how it reports expirations is under "One fresh statement a day" and "Expirations, and what is untested". The suite runs against a mock broker built to behave the way the live one was observed to, including answering `1019` before a fresh statement. |
 
 `tests/test_postgres.py` finds a server through
